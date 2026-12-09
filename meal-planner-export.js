@@ -48,14 +48,18 @@ const INGREDIENTS_FIELD = 'Ingredients';
 const NEEDS_FIXING_FIELD = 'Needs fixing';
 const REVIEW_COMPLETION_FOOTER = /(?:^|\n)Complete ✅ - \d{2}-\d{2}-\d{4} \d{1,2}:\d{2}(?:am|pm)(?:\s*-{3,})?\s*$/i;
 
-async function listMealPlannerRecipes({ withRecipeFile = false, gallery = false } = {}) {
+async function listMealPlannerRecipes({ withRecipeFile = false, gallery = false, needsFixingOnly = false } = {}) {
     const environment = getAirtableEnvironment();
     const fields = ['Title', ...Object.keys(NUTRITION_FIELDS), 'Meal Series', 'date'];
     if (gallery === true) fields.push('Category', 'Exclude', NEEDS_FIXING_FIELD, 'Photo', ATTACHMENT_FIELDS.photo, ATTACHMENT_FIELDS.recipeFile);
+    const filters = [
+        needsFixingOnly === true && `{${NEEDS_FIXING_FIELD}} = 1`,
+        withRecipeFile === true && `NOT({${ATTACHMENT_FIELDS.recipeFile}} = BLANK())`
+    ].filter(Boolean);
     const records = await listAirtableRecords({
         ...environment, fields, sortField: 'Title',
         lookup: 'Airtable recipe lookup',
-        filterByFormula: withRecipeFile === true ? `NOT({${ATTACHMENT_FIELDS.recipeFile}} = BLANK())` : ''
+        filterByFormula: filters.length > 1 ? `AND(${filters.join(',')})` : filters[0] || ''
     });
     return records.map((record) => {
         const summary = describeMealPlannerRecipe(environment, record);
@@ -82,6 +86,9 @@ async function getMealPlannerRecipeFile(payload) {
 
     const environment = getAirtableEnvironment();
     const record = await getAirtableRecord({ ...environment, recordId, resource: 'Recipe' });
+    if (payload.needsFixingOnly === true && record.fields?.[NEEDS_FIXING_FIELD] !== true) {
+        throw new Error('This Airtable recipe is no longer marked Needs Fixing.');
+    }
     const files = record.fields?.[ATTACHMENT_FIELDS.recipeFile];
     if (!Array.isArray(files) || files.length === 0) {
         throw new Error('This record has no attachment in its Recipe File column.');
@@ -92,6 +99,7 @@ async function getMealPlannerRecipeFile(payload) {
     return {
         ...mealPlannerRecordLink(environment, record.id),
         attachmentUrl: attachment.url,
+        attachmentId: attachment.id,
         reviewNotes: describeRecipeReviewNotes(record.fields)
     };
 }
@@ -175,12 +183,20 @@ async function beginMealPlannerRecipeUpdate(payload) {
     }
     const record = await getAirtableRecord({ ...environment, recordId, resource: 'Recipe' });
     const fields = record.fields || {};
+    const sourceRecipeFileId = payload.sourceRecipeFileId;
+    if (sourceRecipeFileId !== undefined) {
+        if (fields[NEEDS_FIXING_FIELD] !== true) throw new Error('This Airtable recipe is no longer marked Needs Fixing.');
+        if (!sourceRecipeFileId || findRecipeFile(fields[ATTACHMENT_FIELDS.recipeFile])?.id !== sourceRecipeFileId) {
+            throw new Error('The Recipe File changed while the pages were rendering. Try the recipe again.');
+        }
+    }
     const plan = {
         recordId,
         tag: randomBytes(6).toString('hex'),
         expires: Date.now() + 60 * 60 * 1000,
         expected,
         nutrition,
+        ...(sourceRecipeFileId ? { requireNeedsFixing: true } : {}),
         ...(ingredientTags ? { ingredientTags, previousIngredientTags: normalizeIngredientTags(fields[INGREDIENTS_FIELD]) } : {}),
         ...(description !== undefined ? { description, previousDescription: String(fields.Description ?? '').trim() } : {}),
         markAsFixed: payload.markAsFixed === true,
@@ -281,6 +297,10 @@ async function finishMealPlannerRecipeUpdate(payload) {
     const fileConflict = Object.entries(plan.previousFiles).some(([field, ids]) =>
         JSON.stringify(ids) !== JSON.stringify(currentOriginals[field])
     );
+    if (plan.requireNeedsFixing && fields[NEEDS_FIXING_FIELD] !== true) {
+        if (!onlyReplacementFiles) await removeStagedRecipeFiles(environment, plan, fields);
+        throw new Error('This Airtable recipe is no longer marked Needs Fixing.');
+    }
     const ingredientConflict = !ingredientTagsAreCurrent && !sameIngredientTags(fields[INGREDIENTS_FIELD], plan.previousIngredientTags);
     const descriptionConflict = !descriptionIsCurrent && description !== plan.previousDescription;
     if (!exportIsCurrent && (fileConflict || ingredientConflict || descriptionConflict || !nutritionMatches(plan.previousNutrition))) {

@@ -66,6 +66,8 @@ const TYPOGRAPHY_SIZE_CONTROLS = [
 ];
 
 const DEFAULT_INGREDIENT_ALIGNMENT = 'right';
+const INGREDIENT_TEXT_FIELDS = 'textarea.ingredient-name, textarea.ingredient-amount';
+const NEEDS_INGREDIENT_FIELD_SIZING_FALLBACK = !CSS.supports('field-sizing', 'content');
 const INGREDIENT_LAYOUT_CONTROLS = [
     { key: 'ingredientGap', id: 'ingredient-gap', unit: 'px' },
     { key: 'ingredientAmountWidth', id: 'ingredient-amount-width', unit: '%' }
@@ -314,6 +316,10 @@ const airtableReviewNotes = new Map();
 let airtableLoadOptions = [];
 let airtableLoadRequest = null;
 let airtableLoadSelectedId = '';
+let recipeBatchOptions = [];
+const recipeBatchSelected = new Set();
+const recipeBatchResults = new Map();
+let recipeBatchRun = null;
 let appMode = 'create';
 let editingPageRecordId = '';
 let editingPageRecordFields = null;
@@ -697,6 +703,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     initializeMaterialsSelector();
     initializePreviewPanning();
     initializeFormListeners();
+    initializeIngredientFieldSizing();
     initializeButtonListeners();
     loadRecipeToForm(currentRecipe);
     renderRecipePage();
@@ -1122,6 +1129,7 @@ function openLoadRecipeOverlay() {
 }
 
 function closeLoadRecipeOverlay() {
+    if (recipeBatchRun) return;
     airtableLoadRequest?.abort();
     elements.loadRecipeOverlay()?.classList.remove('active');
 }
@@ -1143,12 +1151,14 @@ function updateAirtableLoadStatus(message = '', status = '') {
 }
 
 async function openAirtableRecipePicker() {
+    if (recipeBatchRun) return;
     airtableLoadRequest?.abort();
     const request = new AbortController();
     airtableLoadRequest = request;
     airtableLoadOptions = [];
     airtableLoadSelectedId = '';
     elements.airtableLoadForm().hidden = false;
+    document.getElementById('recipe-batch-form').hidden = true;
     document.getElementById('load-recipe-recent').hidden = true;
     elements.loadRecipeOverlay().querySelector('.load-recipe-modal').classList.add('is-browsing-airtable');
     document.getElementById('load-recipe-heading').textContent = 'Browse Recipes';
@@ -1162,6 +1172,7 @@ async function openAirtableRecipePicker() {
     sort.disabled = false;
     elements.airtableLoadShowExcluded().disabled = false;
     elements.btnLoadFromDevice().disabled = false;
+    document.getElementById('btn-open-recipe-batch').disabled = false;
     categories.inert = false;
     categories.querySelectorAll('[data-recipe-category]').forEach((button) => {
         button.setAttribute('aria-pressed', String(button.dataset.recipeCategory === ''));
@@ -1297,21 +1308,14 @@ async function handleAirtableRecipeLoad(event) {
     const grid = elements.airtableLoadGrid();
     const categories = elements.airtableLoadCategories();
     const device = elements.btnLoadFromDevice();
+    const batch = document.getElementById('btn-open-recipe-batch');
     categories.inert = grid.inert = search.disabled = sort.disabled = excludedToggle.disabled = submit.disabled = true;
-    device.disabled = true;
+    device.disabled = batch.disabled = true;
     submit.textContent = 'Loading…';
     updateAirtableLoadStatus('Downloading the recipe file…', 'working');
     try {
-        const options = { signal: request.signal };
-        const record = await postMealPlannerExport({ action: 'get-meal-planner-recipe-file', recordId }, options);
-        if (record.id !== recordId || !record.attachmentUrl) throw new Error('Airtable did not return the selected recipe file.');
-        const recipe = await downloadRecipeJsonAttachment(record.attachmentUrl, { ...options, label: 'Recipe File' });
+        const { record, recipe } = await fetchAirtableRecipeFile(recordId, { signal: request.signal });
         if (request.signal.aborted) return;
-        if (!recipe || typeof recipe !== 'object' || Array.isArray(recipe)
-            || (recipe.title != null && typeof recipe.title !== 'string')
-            || !Object.keys(recipe).some((key) => Object.hasOwn(EMPTY_RECIPE, key))) {
-            throw new Error('The attachment is not a recipe save file.');
-        }
         const previousRecipe = currentRecipe;
         const previousRecordId = editingMealPlannerRecordId;
         try {
@@ -1329,9 +1333,191 @@ async function handleAirtableRecipeLoad(event) {
         if (airtableLoadRequest === request) {
             airtableLoadRequest = null;
             categories.inert = grid.inert = search.disabled = sort.disabled = excludedToggle.disabled = submit.disabled = false;
-            device.disabled = false;
+            device.disabled = batch.disabled = false;
             submit.textContent = 'Load Recipe';
         }
+    }
+}
+
+async function fetchAirtableRecipeFile(recordId, { signal, needsFixingOnly = false } = {}) {
+    const record = await postMealPlannerExport({ action: 'get-meal-planner-recipe-file', recordId, needsFixingOnly }, { signal });
+    if (record.id !== recordId || !record.attachmentUrl || (needsFixingOnly && !record.attachmentId)) {
+        throw new Error('Airtable did not return the selected recipe file.');
+    }
+    const recipe = await downloadRecipeJsonAttachment(record.attachmentUrl, { signal, label: 'Recipe File' });
+    if (!recipe || typeof recipe !== 'object' || Array.isArray(recipe)
+        || (recipe.title != null && typeof recipe.title !== 'string')
+        || !Object.keys(recipe).some((key) => Object.hasOwn(EMPTY_RECIPE, key))) {
+        throw new Error('The attachment is not a recipe save file.');
+    }
+    return { record, recipe };
+}
+
+async function openRecipeBatch() {
+    airtableLoadRequest?.abort();
+    const request = new AbortController();
+    airtableLoadRequest = request;
+    recipeBatchOptions = [];
+    recipeBatchSelected.clear();
+    recipeBatchResults.clear();
+    elements.airtableLoadForm().hidden = true;
+    document.getElementById('recipe-batch-form').hidden = false;
+    document.getElementById('load-recipe-heading').textContent = 'Batch Update Recipes';
+    const search = document.getElementById('recipe-batch-search');
+    search.value = '';
+    document.getElementById('recipe-batch-progress').hidden = true;
+    renderRecipeBatch();
+    updateRecipeBatchStatus('Loading recipes marked Needs Fixing…', 'working');
+    search.focus();
+
+    try {
+        const recipes = await postMealPlannerExport({
+            action: 'list-meal-planner-recipes', gallery: true, needsFixingOnly: true
+        }, { signal: request.signal });
+        if (request.signal.aborted) return;
+        if (!Array.isArray(recipes)) throw new Error('Airtable did not return the recipe list.');
+        recipeBatchOptions = recipes.filter(({ needsFixing }) => needsFixing === true);
+        updateRecipeBatchStatus();
+    } catch (error) {
+        if (!request.signal.aborted) updateRecipeBatchStatus(error.message, 'error');
+    } finally {
+        if (airtableLoadRequest === request) {
+            airtableLoadRequest = null;
+            if (!request.signal.aborted) renderRecipeBatch();
+        }
+    }
+}
+
+function getShownBatchRecipes() {
+    const terms = normalizeAirtableSearch(document.getElementById('recipe-batch-search').value).split(' ').filter(Boolean);
+    return recipeBatchOptions.filter((recipe) => matchesAirtableRecipeSearch(recipe, terms));
+}
+
+function canSelectBatchRecipe(recipe) {
+    return recipe.hasRecipeFile && recipeBatchResults.get(recipe.id)?.status !== 'success';
+}
+
+function renderRecipeBatch() {
+    const recipes = getShownBatchRecipes();
+    const list = document.getElementById('recipe-batch-list');
+    list.replaceChildren(...recipes.map((recipe) => {
+        const result = recipeBatchResults.get(recipe.id);
+        const item = document.createElement('li');
+        item.className = 'recipe-batch-row';
+        item.dataset.recipeId = recipe.id;
+        if (result) item.dataset.status = result.status;
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = recipe.id;
+        checkbox.checked = recipeBatchSelected.has(recipe.id);
+        checkbox.disabled = Boolean(recipeBatchRun) || !canSelectBatchRecipe(recipe);
+        const title = document.createElement('strong');
+        title.textContent = recipe.title;
+        label.append(checkbox, title);
+        const details = document.createElement('span');
+        details.className = 'recipe-batch-details';
+        details.textContent = [recipe.series, recipe.date?.slice(0, 10), recipe.excluded && 'Excluded'].filter(Boolean).join(' · ');
+        const status = document.createElement('span');
+        status.className = 'recipe-batch-row-status';
+        status.textContent = result?.message || (recipe.hasRecipeFile ? '' : 'No recipe file');
+        const link = document.createElement('a');
+        link.href = recipe.url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = 'Airtable';
+        link.setAttribute('aria-label', `Open ${recipe.title} in Airtable`);
+        item.append(label, link, details, status);
+        return item;
+    }));
+    const empty = document.getElementById('recipe-batch-empty');
+    const loadFailed = document.getElementById('recipe-batch-status').classList.contains('error') && !recipeBatchOptions.length;
+    empty.hidden = Boolean(airtableLoadRequest) || loadFailed || recipes.length > 0;
+    empty.textContent = recipeBatchOptions.length ? 'No recipes match your search.' : 'No recipes marked Needs Fixing.';
+    syncRecipeBatchControls(recipes);
+}
+
+function setRecipeBatchResult(id, status, message) {
+    recipeBatchResults.set(id, { status, message });
+    const row = document.querySelector(`#recipe-batch-list [data-recipe-id="${CSS.escape(id)}"]`);
+    if (!row) return;
+    row.dataset.status = status;
+    row.querySelector('.recipe-batch-row-status').textContent = message;
+    row.querySelector('input').checked = recipeBatchSelected.has(id);
+}
+
+function syncRecipeBatchControls(shown = getShownBatchRecipes()) {
+    const running = Boolean(recipeBatchRun);
+    const count = recipeBatchSelected.size;
+    document.getElementById('recipe-batch-count').textContent = `${shown.length} shown · ${count} selected`;
+    document.getElementById('recipe-batch-select-all').disabled = running || !shown.some((recipe) =>
+        canSelectBatchRecipe(recipe) && !recipeBatchSelected.has(recipe.id)
+    );
+    document.getElementById('recipe-batch-clear').disabled = running || !count;
+    document.getElementById('recipe-batch-submit').disabled = running || !count;
+}
+
+function updateRecipeBatchStatus(message = '', status = '') {
+    const element = document.getElementById('recipe-batch-status');
+    element.className = ['master-paste-status', status].filter(Boolean).join(' ');
+    element.textContent = message;
+}
+
+async function handleRecipeBatchSubmit(event) {
+    event.preventDefault();
+    if (recipeBatchRun || airtableLoadRequest) return;
+    const queue = recipeBatchOptions.filter((recipe) => recipeBatchSelected.has(recipe.id) && canSelectBatchRecipe(recipe));
+    if (!queue.length) return;
+
+    recipeBatchRun = { stopRequested: false };
+    const controls = ['recipe-batch-back', 'recipe-batch-search', 'btn-close-load-recipe'].map((id) => document.getElementById(id));
+    const stop = document.getElementById('recipe-batch-stop');
+    const progress = document.getElementById('recipe-batch-progress');
+    controls.forEach((control) => { control.disabled = true; });
+    stop.hidden = stop.disabled = false;
+    stop.focus();
+    progress.hidden = false;
+    progress.max = queue.length;
+    progress.value = 0;
+    renderRecipeBatch();
+    let updated = 0;
+    let failed = 0;
+    try {
+        for (const [index, { id, title }] of queue.entries()) {
+            if (recipeBatchRun.stopRequested) break;
+            const report = (message) => {
+                const stopping = recipeBatchRun.stopRequested ? ' Stopping after this recipe.' : '';
+                updateRecipeBatchStatus(`${index + 1} of ${queue.length} · ${title} · ${message}${stopping}`, 'working');
+            };
+            setRecipeBatchResult(id, 'working', 'Updating…');
+            try {
+                report('Downloading Recipe File…');
+                const { record, recipe } = await fetchAirtableRecipeFile(id, { needsFixingOnly: true });
+                const replacement = { ...recipe, showCornerLogo: false };
+                const pages = await collectAirtableJpgAttachments(replacement, { report, requireHeroImage: true });
+                await replaceMealPlannerRecipeFiles({
+                    recordId: id, recipe: replacement, pages, sourceRecipeFileId: record.attachmentId, report,
+                    savingMessage: 'Saving the recipe and pages in Airtable…'
+                });
+                recipeBatchSelected.delete(id);
+                setRecipeBatchResult(id, 'success', 'Updated');
+                updated += 1;
+            } catch (error) {
+                setRecipeBatchResult(id, 'error', error.message || 'Update failed.');
+                failed += 1;
+            }
+            progress.value = updated + failed;
+            syncRecipeBatchControls();
+        }
+    } finally {
+        recipeBatchRun = null;
+        controls.forEach((control) => { control.disabled = false; });
+        stop.hidden = true;
+        renderRecipeBatch();
+        const remaining = queue.length - updated - failed;
+        const summary = [`${updated} updated`, `${failed} failed`, remaining ? `${remaining} still selected` : ''].filter(Boolean);
+        updateRecipeBatchStatus(`${summary.join(' · ')}.`, failed ? 'error' : remaining ? 'canceled' : 'success');
+        document.getElementById(failed || remaining ? 'recipe-batch-submit' : 'recipe-batch-back').focus();
     }
 }
 
@@ -2668,6 +2854,29 @@ function initializeButtonListeners() {
         selectAirtableLoadRecipe(airtableLoadOptions.find(({ id }) => id === card.dataset.recipeId));
     });
     elements.airtableLoadForm()?.addEventListener('submit', handleAirtableRecipeLoad);
+    document.getElementById('btn-open-recipe-batch')?.addEventListener('click', openRecipeBatch);
+    document.getElementById('recipe-batch-back')?.addEventListener('click', openAirtableRecipePicker);
+    document.getElementById('recipe-batch-form')?.addEventListener('submit', handleRecipeBatchSubmit);
+    document.getElementById('recipe-batch-search')?.addEventListener('input', renderRecipeBatch);
+    document.getElementById('recipe-batch-list')?.addEventListener('change', ({ target }) => {
+        if (target.checked) recipeBatchSelected.add(target.value);
+        else recipeBatchSelected.delete(target.value);
+        syncRecipeBatchControls();
+    });
+    document.getElementById('recipe-batch-select-all')?.addEventListener('click', () => {
+        getShownBatchRecipes().filter(canSelectBatchRecipe).forEach(({ id }) => recipeBatchSelected.add(id));
+        renderRecipeBatch();
+    });
+    document.getElementById('recipe-batch-clear')?.addEventListener('click', () => {
+        recipeBatchSelected.clear();
+        renderRecipeBatch();
+    });
+    document.getElementById('recipe-batch-stop')?.addEventListener('click', ({ currentTarget }) => {
+        if (!recipeBatchRun) return;
+        recipeBatchRun.stopRequested = true;
+        currentTarget.disabled = true;
+        document.getElementById('recipe-batch-status').textContent += ' Stopping after this recipe.';
+    });
     elements.loadRecipeOverlay()?.querySelectorAll('[data-load-from-device]').forEach((button) => {
         button.addEventListener('click', () => elements.jsonFileInput()?.click());
     });
@@ -4001,6 +4210,31 @@ function addIngredientRowToLastSection(name = '', amount = '') {
     addIngredientRow(name, amount, lastSectionRows);
 }
 
+function resizeIngredientField(field) {
+    if (!field.offsetWidth) return;
+    field.style.height = 'auto';
+    const borders = field.offsetHeight - field.clientHeight;
+    field.style.height = `${field.scrollHeight + borders}px`;
+}
+
+function initializeIngredientFieldSizing() {
+    if (!NEEDS_INGREDIENT_FIELD_SIZING_FALLBACK) return;
+
+    const list = elements.ingredientsList();
+    const resizeFields = () => list.querySelectorAll(INGREDIENT_TEXT_FIELDS).forEach(resizeIngredientField);
+    let previousWidth;
+    new ResizeObserver(([entry]) => {
+        const width = entry.contentRect.width;
+        if (width === previousWidth) return;
+        previousWidth = width;
+        if (width > 0) resizeFields();
+    }).observe(list);
+    list.addEventListener('input', (event) => {
+        if (event.target.matches(INGREDIENT_TEXT_FIELDS)) resizeIngredientField(event.target);
+    });
+    document.fonts.ready.then(resizeFields);
+}
+
 function addIngredientRow(name = '', amount = '', container = null) {
     const targetContainer = container || elements.ingredientsList()?.querySelector('.ingredient-section-editor:last-child .ingredient-section-rows');
     if (!targetContainer) return;
@@ -4025,6 +4259,9 @@ function addIngredientRow(name = '', amount = '', container = null) {
     });
 
     targetContainer.appendChild(row);
+    if (NEEDS_INGREDIENT_FIELD_SIZING_FALLBACK) {
+        row.querySelectorAll(INGREDIENT_TEXT_FIELDS).forEach(resizeIngredientField);
+    }
     initializeIngredientSortable(targetContainer);
     refreshIngredientSplitControls(targetContainer.closest('.ingredient-section-editor'));
 }
@@ -4868,13 +5105,11 @@ function resetImageControlsToDefaults() {
 /**
  * Render the recipe page preview
  */
-function renderRecipePage() {
-    const page = elements.recipePage();
-    const recipe = currentRecipe;
-    page.className = `recipe-page-stack${isBottomMarginGuideVisible ? ' show-bottom-margin-guide' : ''}`;
+function renderRecipePage(recipe = currentRecipe, page = elements.recipePage(), scheduleLayout = requestAnimationFrame) {
+    page.className = `recipe-page-stack${page === elements.recipePage() && isBottomMarginGuideVisible ? ' show-bottom-margin-guide' : ''}`;
 
     if ((recipe.pageType || 'recipe') === 'day-of-eating') {
-        renderDayOfEatingPage(page, recipe);
+        renderDayOfEatingPage(page, recipe, scheduleLayout);
         return;
     }
 
@@ -4909,18 +5144,19 @@ function renderRecipePage() {
     }
 
     // Build note callout HTML for multiple notes
+    const clipPrefix = page === elements.recipePage() ? '' : 'airtable-';
     const notesHtml = (recipe.notes || []).map((noteText, index) => `
         <div class="note-callout">
             <span class="note-icon">
                 <svg width="20" height="19" viewBox="0 0 20 19" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M7.61077 2.89669L8.69799 2.17188L10.5101 2.89669L15.9462 9.05762L18.483 12.6817L17.3958 14.8561L11.9597 15.9434L6.16118 16.6682H3.62433L2.53711 14.8561L5.43637 6.88317L7.61077 2.89669Z" fill="white"/>
-                    <g clip-path="url(#note-alert-clip-${index})">
+                    <g clip-path="url(#${clipPrefix}note-alert-clip-${index})">
                         <path d="M18.9403 12.1813C18.9931 12.371 19.0667 12.8187 19.0775 13.016C19.1459 14.3101 18.1222 15.7543 16.8714 16.0776L5.27533 17.9952C3.0536 18.1176 1.4219 15.8355 2.24473 13.7381L6.27485 2.98732C7.5625 0.91819 9.89823 0.837898 11.4706 2.65637C13.9332 5.50314 16.2155 8.6012 18.617 11.5052C18.7084 11.7111 18.8805 11.9702 18.9403 12.1813ZM8.43708 2.87809C8.09644 2.98267 7.7394 3.28834 7.56083 3.59546C6.16362 7.22805 4.80389 10.8825 3.47758 14.5424C3.25967 15.6448 4.10124 16.6332 5.21018 16.5644L16.422 14.721C17.5977 14.3779 18.0466 12.9248 17.2273 11.9814L10.1333 3.26485C9.6573 2.82249 9.06082 2.68591 8.43708 2.87809Z" fill="black"/>
                         <path d="M9.12364 6.22816C9.51047 6.10778 9.94397 6.25884 10.1515 6.60989C10.3992 7.02821 10.3722 7.82076 10.4271 8.31936C10.5321 9.27083 10.6374 10.2209 10.7517 11.1715C10.7006 11.9037 9.72734 12.0637 9.44451 11.3864C9.19849 10.1044 8.81313 8.84059 8.56853 7.56318C8.46749 7.03523 8.52783 6.41301 9.12298 6.22827L9.12364 6.22816Z" fill="black"/>
                         <path d="M10.5686 14.1642C11.0525 14.0846 11.3798 13.6241 11.2994 13.1355C11.2191 12.6469 10.7616 12.3154 10.2777 12.395C9.7937 12.4746 9.46649 12.9351 9.54682 13.4237C9.62714 13.9122 10.0846 14.2438 10.5686 14.1642Z" fill="black"/>
                     </g>
                     <defs>
-                        <clipPath id="note-alert-clip-${index}">
+                        <clipPath id="${clipPrefix}note-alert-clip-${index}">
                             <rect width="17.1816" height="15.86" fill="white" transform="translate(0 2.78906) rotate(-9.33713)"/>
                         </clipPath>
                     </defs>
@@ -4981,9 +5217,9 @@ function renderRecipePage() {
             <div class="content-area" data-materials-layout="${materialsLayout}">
                 ${materialsLayout === 'full-width' ? materialsSection : ''}
 
-                <div class="page-flow-grid" id="page-flow-grid">
-                    <div class="flow-column" id="flow-slot-1"></div>
-                    <div class="flow-column" id="flow-slot-2"></div>
+                <div class="page-flow-grid">
+                    <div class="flow-column"></div>
+                    <div class="flow-column"></div>
                 </div>
             </div>
 
@@ -4994,16 +5230,16 @@ function renderRecipePage() {
             </div>
         </div>
 
-        <div id="continuation-pages"></div>`;
+        <div class="continuation-pages"></div>`;
 
     // Paginate ingredients and instructions in reading order after rendering
-    requestAnimationFrame(() => {
+    scheduleLayout(() => {
         layoutHeroImageLayers(page);
-        paginateRecipeFlow(notesHtml);
+        paginateRecipeFlow(page, recipe, notesHtml);
     });
 }
 
-function renderDayOfEatingPage(page, recipe) {
+function renderDayOfEatingPage(page, recipe, scheduleLayout) {
     const heroHeight = isPrinterFriendly(recipe) ? getPrinterFriendlyHeroHeight(recipe) : (Number.parseInt(recipe.heroHeight, 10) || 309);
     const titleFontSize = Number.parseInt(recipe.titleFontSize, 10) || 40;
     const printerTitleTopPadding = getPrinterTitleTopPadding(recipe);
@@ -5029,18 +5265,19 @@ function renderDayOfEatingPage(page, recipe) {
         return escapeHtml(text);
     }
 
+    const clipPrefix = page === elements.recipePage() ? '' : 'airtable-';
     const notesHtml = (recipe.notes || []).map((noteText, index) => `
         <div class="note-callout">
             <span class="note-icon">
                 <svg width="20" height="19" viewBox="0 0 20 19" fill="none" xmlns="http://www.w3.org/2000/svg">
                     <path d="M7.61077 2.89669L8.69799 2.17188L10.5101 2.89669L15.9462 9.05762L18.483 12.6817L17.3958 14.8561L11.9597 15.9434L6.16118 16.6682H3.62433L2.53711 14.8561L5.43637 6.88317L7.61077 2.89669Z" fill="white"/>
-                    <g clip-path="url(#note-alert-clip-day-${index})">
+                    <g clip-path="url(#${clipPrefix}note-alert-clip-day-${index})">
                         <path d="M18.9403 12.1813C18.9931 12.371 19.0667 12.8187 19.0775 13.016C19.1459 14.3101 18.1222 15.7543 16.8714 16.0776L5.27533 17.9952C3.0536 18.1176 1.4219 15.8355 2.24473 13.7381L6.27485 2.98732C7.5625 0.91819 9.89823 0.837898 11.4706 2.65637C13.9332 5.50314 16.2155 8.6012 18.617 11.5052C18.7084 11.7111 18.8805 11.9702 18.9403 12.1813ZM8.43708 2.87809C8.09644 2.98267 7.7394 3.28834 7.56083 3.59546C6.16362 7.22805 4.80389 10.8825 3.47758 14.5424C3.25967 15.6448 4.10124 16.6332 5.21018 16.5644L16.422 14.721C17.5977 14.3779 18.0466 12.9248 17.2273 11.9814L10.1333 3.26485C9.6573 2.82249 9.06082 2.68591 8.43708 2.87809Z" fill="black"/>
                         <path d="M9.12364 6.22816C9.51047 6.10778 9.94397 6.25884 10.1515 6.60989C10.3992 7.02821 10.3722 7.82076 10.4271 8.31936C10.5321 9.27083 10.6374 10.2209 10.7517 11.1715C10.7006 11.9037 9.72734 12.0637 9.44451 11.3864C9.19849 10.1044 8.81313 8.84059 8.56853 7.56318C8.46749 7.03523 8.52783 6.41301 9.12298 6.22827L9.12364 6.22816Z" fill="black"/>
                         <path d="M10.5686 14.1642C11.0525 14.0846 11.3798 13.6241 11.2994 13.1355C11.2191 12.6469 10.7616 12.3154 10.2777 12.395C9.7937 12.4746 9.46649 12.9351 9.54682 13.4237C9.62714 13.9122 10.0846 14.2438 10.5686 14.1642Z" fill="black"/>
                     </g>
                     <defs>
-                        <clipPath id="note-alert-clip-day-${index}">
+                        <clipPath id="${clipPrefix}note-alert-clip-day-${index}">
                             <rect width="17.1816" height="15.86" fill="white" transform="translate(0 2.78906) rotate(-9.33713)"/>
                         </clipPath>
                     </defs>
@@ -5076,14 +5313,14 @@ function renderDayOfEatingPage(page, recipe) {
             </div>` : ''}
 
             <div class="content-area day-plan-content">
-                <div class="day-plan-grid" id="day-plan-grid">
-                    <div class="day-plan-column day-plan-column-left" id="day-plan-left-column">
+                <div class="day-plan-grid">
+                    <div class="day-plan-column day-plan-column-left">
                         ${(recipe.dayMeals || []).length > 0 ? `
                         <h2 class="section-title">${escapeHtml(recipe.dayMealsTitle || 'Meals')}</h2>
-                        <div class="day-meal-card-list" id="day-meal-card-list-primary">${mealsHtml}</div>
+                        <div class="day-meal-card-list">${mealsHtml}</div>
                         ` : ''}
                     </div>
-                    <div class="day-plan-column day-plan-column-right" id="day-plan-right-column">
+                    <div class="day-plan-column day-plan-column-right">
                         ${hasMacroData ? `
                         <div class="day-plan-panel">
                             <div class="instructions-header">${escapeHtml(recipe.dayBreakdownTitle || 'Macronutrient Breakdown')}</div>
@@ -5123,12 +5360,12 @@ function renderDayOfEatingPage(page, recipe) {
                 <span class="page-number">${escapeHtml(recipe.pageNumber || '')}</span>
             </div>
         </div>
-        <div id="continuation-pages"></div>
+        <div class="continuation-pages"></div>
     `;
 
-    requestAnimationFrame(() => {
+    scheduleLayout(() => {
         layoutHeroImageLayers(page);
-        paginateDayPlanFlow();
+        paginateDayPlanFlow(page, recipe);
     });
 }
 
@@ -5302,13 +5539,13 @@ function createDayTotalsMarkup(macros = {}) {
     `;
 }
 
-function createIngredientNode(ingredient, alignment) {
+function createIngredientNode(ingredient, alignment, recipe) {
     const normalizedAlignment = normalizeIngredientAlignment(alignment);
 
     if (ingredient.type === 'header' || ingredient.type === 'subtitle') {
         const title = document.createElement('h2');
         title.className = `section-title flow-section-title ingredient-inline-label ingredient-inline-label--${ingredient.type}`;
-        if (ingredient.type === 'subtitle' && currentRecipe.instructionSubtitleCase === 'preserve') {
+        if (ingredient.type === 'subtitle' && recipe.instructionSubtitleCase === 'preserve') {
             title.classList.add('instruction-subtitle--preserve-case');
         }
         title.textContent = ingredient.text || '';
@@ -5436,8 +5673,8 @@ function createIngredientsHeaderNode(text) {
     return header;
 }
 
-function createInstructionContinuationHeaderNode() {
-    const title = (currentRecipe.title || 'Recipe').trim();
+function createInstructionContinuationHeaderNode(recipe) {
+    const title = (recipe.title || 'Recipe').trim();
     return createInstructionHeaderNode(`${title} - Directions continued`);
 }
 
@@ -5448,10 +5685,10 @@ function createInstructionPartHeaderNode(text) {
     return title;
 }
 
-function createInstructionSubtitleNode(text) {
+function createInstructionSubtitleNode(text, recipe) {
     const title = createInstructionPartHeaderNode(text);
     title.classList.add('instruction-subtitle');
-    if (currentRecipe.instructionSubtitleCase === 'preserve') {
+    if (recipe.instructionSubtitleCase === 'preserve') {
         title.classList.add('instruction-subtitle--preserve-case');
     }
     return title;
@@ -5491,10 +5728,10 @@ function createInstructionNode(step, index, stepStyle = 'numbered') {
     return item;
 }
 
-function createInstructionFlowNode(step, index, stepStyle = 'numbered') {
+function createInstructionFlowNode(step, index, stepStyle, recipe) {
     if (isInstructionHeaderStep(step)) {
         if (getInstructionLabelType(step) === 'subtitle') {
-            return createInstructionSubtitleNode(getInstructionStepText(step));
+            return createInstructionSubtitleNode(getInstructionStepText(step), recipe);
         }
         return createInstructionPartHeaderNode(getInstructionStepText(step));
     }
@@ -5516,14 +5753,14 @@ function createNoteNode(noteHtml) {
     return wrapper;
 }
 
-function createDayMealsOverflowSection(titleText = '', options = {}) {
+function createDayMealsOverflowSection(titleText, recipe, options = {}) {
     const section = document.createElement('div');
     section.className = 'day-meals-overflow-section';
 
     if (titleText || options.reserveTitleSpace) {
         const title = document.createElement('h2');
         title.className = `section-title${options.reserveTitleSpace && !titleText ? ' section-title--ghost' : ''}`;
-        title.textContent = titleText || currentRecipe.dayMealsTitle || 'Meals';
+        title.textContent = titleText || recipe.dayMealsTitle || 'Meals';
         section.appendChild(title);
     }
 
@@ -5534,16 +5771,16 @@ function createDayMealsOverflowSection(titleText = '', options = {}) {
     return { section, list };
 }
 
-function createContinuationPage(pageNumberText = '') {
+function createContinuationPage(pageNumberText, recipe) {
     const pageNumberMarkup = pageNumberText ? `<span class="page-number">${escapeHtml(pageNumberText)}</span>` : '';
-    const printerFriendly = isPrinterFriendly(currentRecipe);
-    const heroHeight = printerFriendly ? getPrinterFriendlyHeroHeight(currentRecipe) : (Number.parseInt(currentRecipe.heroHeight, 10) || 309);
-    const titleFontSize = Number.parseInt(currentRecipe.titleFontSize, 10) || 40;
-    const contentSpacing = getContinuationContentSpacing(currentRecipe);
-    const typographyStyle = createTypographyStyle(currentRecipe);
-    const heroImageHtml = createHeroImageMarkup(currentRecipe);
-    const printerContinuationLogo = printerFriendly ? createCornerLogoMarkup(currentRecipe) : '';
-    const continuationTitle = escapeHtml(currentRecipe.title || 'Recipe Title');
+    const printerFriendly = isPrinterFriendly(recipe);
+    const heroHeight = printerFriendly ? getPrinterFriendlyHeroHeight(recipe) : (Number.parseInt(recipe.heroHeight, 10) || 309);
+    const titleFontSize = Number.parseInt(recipe.titleFontSize, 10) || 40;
+    const contentSpacing = getContinuationContentSpacing(recipe);
+    const typographyStyle = createTypographyStyle(recipe);
+    const heroImageHtml = createHeroImageMarkup(recipe);
+    const printerContinuationLogo = printerFriendly ? createCornerLogoMarkup(recipe) : '';
+    const continuationTitle = escapeHtml(recipe.title || 'Recipe Title');
 
     return `
         <div class="recipe-page recipe-page--continuation${printerFriendly ? ' printer-friendly-page' : ''}" style="${typographyStyle}; --continuation-content-spacing: ${contentSpacing}px;">
@@ -5614,13 +5851,12 @@ function updateBottomMarginGuidePosition(page, fallbackFooter, bottomMargin = ge
     page.style.setProperty('--page-bottom-margin-guide-bottom', `${guideBottom}px`);
 }
 
-function paginateRecipeFlow(noteHtml = '') {
-    const pageStack = elements.recipePage();
+function paginateRecipeFlow(pageStack, recipe, noteHtml = '') {
     const primaryPage = pageStack?.querySelector('.page-primary');
-    const primaryGrid = document.getElementById('page-flow-grid');
-    const slot1 = document.getElementById('flow-slot-1');
-    const slot2 = document.getElementById('flow-slot-2');
-    const continuationPages = document.getElementById('continuation-pages');
+    const primaryGrid = primaryPage?.querySelector('.page-flow-grid');
+    const slot1 = primaryGrid?.children[0];
+    const slot2 = primaryGrid?.children[1];
+    const continuationPages = pageStack.querySelector('.continuation-pages');
     const footer = primaryPage?.querySelector('.page-footer');
 
     if (!pageStack || !primaryPage || !primaryGrid || !slot1 || !slot2 || !continuationPages || !footer) {
@@ -5631,7 +5867,7 @@ function paginateRecipeFlow(noteHtml = '') {
     slot2.innerHTML = '';
     continuationPages.innerHTML = '';
 
-    const pageBottomMargin = getPageBottomMargin();
+    const pageBottomMargin = getPageBottomMargin(recipe);
     updateBottomMarginGuidePosition(primaryPage, footer, pageBottomMargin);
 
     const primarySlotHeight = getFlowSlotHeight(primaryPage, primaryGrid, footer, pageBottomMargin);
@@ -5650,7 +5886,7 @@ function paginateRecipeFlow(noteHtml = '') {
         const pageOffset = continuationPages.children.length + 1;
         continuationPages.insertAdjacentHTML(
             'beforeend',
-            createContinuationPage(getContinuationPageNumber(currentRecipe.pageNumber, pageOffset))
+            createContinuationPage(getContinuationPageNumber(recipe.pageNumber, pageOffset), recipe)
         );
 
         const continuationPage = continuationPages.lastElementChild;
@@ -5713,7 +5949,7 @@ function paginateRecipeFlow(noteHtml = '') {
 
     function ensureInstructionContinuationHeader() {
         const slot = getCurrentSlot();
-        if (currentRecipe.showDirectionsContinuedHeader === false || !instructionFlowStarted || !isContinuationSlot(slot) || slot.columnIndex !== 0 || slot.element.children.length > 0) {
+        if (recipe.showDirectionsContinuedHeader === false || !instructionFlowStarted || !isContinuationSlot(slot) || slot.columnIndex !== 0 || slot.element.children.length > 0) {
             return;
         }
 
@@ -5722,7 +5958,7 @@ function paginateRecipeFlow(noteHtml = '') {
             return;
         }
 
-        slot.element.appendChild(createInstructionContinuationHeaderNode());
+        slot.element.appendChild(createInstructionContinuationHeaderNode(recipe));
         instructionContinuationHeadersAdded.add(headerKey);
     }
 
@@ -5742,17 +5978,17 @@ function paginateRecipeFlow(noteHtml = '') {
         instructionFlowStarted = true;
     }
 
-    const ingredientSections = getIngredientSectionsForForm(currentRecipe)
+    const ingredientSections = getIngredientSectionsForForm(recipe)
         .filter((section) => section.ingredients.length > 0);
-    const portionVariationSections = getPortionVariationSectionsForForm(currentRecipe)
+    const portionVariationSections = getPortionVariationSectionsForForm(recipe)
         .filter((section) => section.variations.length > 0);
-    const instructionSections = getInstructionSectionsForForm(currentRecipe)
+    const instructionSections = getInstructionSectionsForForm(recipe)
         .filter(section => section.steps.length > 0);
-    const materialsLayout = currentRecipe.materialsLayout || 'column';
-    const materialsAutoSpacing = currentRecipe.materialsAutoSpacing === true;
-    const materialsHtml = currentRecipe.showMaterials !== false ? (currentRecipe.materials || []).map((materialId) => {
+    const materialsLayout = recipe.materialsLayout || 'column';
+    const materialsAutoSpacing = recipe.materialsAutoSpacing === true;
+    const materialsHtml = recipe.showMaterials !== false ? (recipe.materials || []).map((materialId) => {
         const material = AVAILABLE_MATERIALS.find(m => m.id === materialId);
-        return createMaterialIconMarkup(material, currentRecipe);
+        return createMaterialIconMarkup(material, recipe);
     }).join('') : '';
 
     if (materialsLayout === 'column' && materialsHtml) {
@@ -5788,12 +6024,12 @@ function paginateRecipeFlow(noteHtml = '') {
         applyIngredientStartMode(section.startMode || 'auto');
         const ingredientAlignment = normalizeIngredientAlignment(section.alignment);
 
-        if (section === ingredientSections[0] && currentRecipe.showIngredientsHeader !== false) {
-            placeNode(() => createIngredientsHeaderNode(currentRecipe.servingsLabel || section.label || 'Ingredients for 1 Serving'));
+        if (section === ingredientSections[0] && recipe.showIngredientsHeader !== false) {
+            placeNode(() => createIngredientsHeaderNode(recipe.servingsLabel || section.label || 'Ingredients for 1 Serving'));
         }
 
         const sectionLabel = section.label || '';
-        const mainLabel = currentRecipe.servingsLabel || '';
+        const mainLabel = recipe.servingsLabel || '';
         const shouldShowSetHeader = sectionLabel && sectionLabel !== mainLabel && ingredientSections.length > 1;
         if (shouldShowSetHeader) {
             placeNode(() => {
@@ -5805,13 +6041,13 @@ function paginateRecipeFlow(noteHtml = '') {
         }
 
         section.ingredients.forEach((ingredient) => {
-            placeNode(() => createIngredientNode(ingredient, ingredientAlignment));
+            placeNode(() => createIngredientNode(ingredient, ingredientAlignment, recipe));
         });
     });
 
     function shouldShowInstructionSetHeader(sectionLabel) {
         const normalizedSectionLabel = String(sectionLabel || '').trim();
-        const normalizedMainLabel = String(currentRecipe.instructionsLabel || '').trim();
+        const normalizedMainLabel = String(recipe.instructionsLabel || '').trim();
         return normalizedSectionLabel && normalizedSectionLabel !== normalizedMainLabel;
     }
 
@@ -5841,8 +6077,8 @@ function paginateRecipeFlow(noteHtml = '') {
             const sectionLabel = shouldShowInstructionSetHeader(section.label) ? section.label : '';
             applyInstructionStartMode(normalizeInstructionStartMode(section.startMode));
 
-            if (includeMainHeader && currentRecipe.showInstructionsHeader !== false) {
-                placeInstructionNode(() => createInstructionHeaderNode(currentRecipe.instructionsLabel || 'Instructions for 1 Serving'));
+            if (includeMainHeader && recipe.showInstructionsHeader !== false) {
+                placeInstructionNode(() => createInstructionHeaderNode(recipe.instructionsLabel || 'Instructions for 1 Serving'));
             }
 
             if (sectionLabel) {
@@ -5852,14 +6088,14 @@ function paginateRecipeFlow(noteHtml = '') {
             let visibleStepIndex = 0;
             section.steps.forEach((instruction) => {
                 if (isInstructionHeaderStep(instruction)) {
-                    placeInstructionNode(() => createInstructionFlowNode(instruction, 0, stepStyle));
+                    placeInstructionNode(() => createInstructionFlowNode(instruction, 0, stepStyle, recipe));
                     visibleStepIndex = 0;
                     return;
                 }
 
                 const stepIndex = visibleStepIndex;
                 visibleStepIndex += 1;
-                placeInstructionNode(() => createInstructionFlowNode(instruction, stepIndex, stepStyle));
+                placeInstructionNode(() => createInstructionFlowNode(instruction, stepIndex, stepStyle, recipe));
             });
         });
     }
@@ -5871,14 +6107,13 @@ function paginateRecipeFlow(noteHtml = '') {
     layoutHeroImageLayers(pageStack);
 }
 
-function paginateDayPlanFlow() {
-    const pageStack = elements.recipePage();
+function paginateDayPlanFlow(pageStack, recipe) {
     const primaryPage = pageStack?.querySelector('.day-plan-page');
-    const grid = document.getElementById('day-plan-grid');
-    const leftColumn = document.getElementById('day-plan-left-column');
-    const rightColumn = document.getElementById('day-plan-right-column');
-    const primaryList = document.getElementById('day-meal-card-list-primary');
-    const continuationPages = document.getElementById('continuation-pages');
+    const grid = primaryPage?.querySelector('.day-plan-grid');
+    const leftColumn = grid?.querySelector('.day-plan-column-left');
+    const rightColumn = grid?.querySelector('.day-plan-column-right');
+    const primaryList = leftColumn?.querySelector('.day-meal-card-list');
+    const continuationPages = pageStack.querySelector('.continuation-pages');
     const footer = primaryPage?.querySelector('.page-footer');
     const totalsSection = primaryPage?.querySelector('.day-totals-section');
 
@@ -5890,7 +6125,7 @@ function paginateDayPlanFlow() {
     rightColumn.querySelectorAll('.day-meals-overflow-section').forEach((section) => section.remove());
     grid.classList.remove('day-plan-grid--meal-overflow');
 
-    const pageBottomMargin = getPageBottomMargin();
+    const pageBottomMargin = getPageBottomMargin(recipe);
     const primaryFallback = totalsSection || footer;
     updateBottomMarginGuidePosition(primaryPage, primaryFallback, pageBottomMargin);
     const primaryMaxHeight = getFlowSlotHeight(primaryPage, grid, primaryFallback, pageBottomMargin);
@@ -5922,7 +6157,7 @@ function paginateDayPlanFlow() {
         const pageOffset = continuationPages.children.length + 1;
         continuationPages.insertAdjacentHTML(
             'beforeend',
-            createContinuationPage(getContinuationPageNumber(currentRecipe.pageNumber, pageOffset))
+            createContinuationPage(getContinuationPageNumber(recipe.pageNumber, pageOffset), recipe)
         );
 
         const continuationPage = continuationPages.lastElementChild;
@@ -5967,9 +6202,9 @@ function paginateDayPlanFlow() {
         }
 
         const titleText = slot.pageIndex > 0 && slot.columnIndex === 0
-            ? `${currentRecipe.dayMealsTitle || 'Meals'} Continued`
+            ? `${recipe.dayMealsTitle || 'Meals'} Continued`
             : '';
-        const { section, list } = createDayMealsOverflowSection(titleText, {
+        const { section, list } = createDayMealsOverflowSection(titleText, recipe, {
             reserveTitleSpace: slot.pageIndex === 0 && slot.columnIndex === 1
         });
         slot.section = section;
@@ -6021,13 +6256,16 @@ function paginateDayPlanFlow() {
 async function handleExportJpg(options = {}) {
     const signal = options?.signal;
     const waitForRenderStep = (task) => waitForExportStep(task, signal);
-    const recipePageStack = elements.recipePage();
+    const recipe = options.recipe || currentRecipe;
+    const recipePageStack = options.recipePageStack || elements.recipePage();
     const recipePages = Array.from(recipePageStack?.querySelectorAll('.recipe-page') || []);
     const exportBtn = options?.exportButton || elements.btnExportJpg();
     const shouldManageButtonState = options?.manageButtonState !== false;
 
     if (typeof html2canvas !== 'function') {
-        alert('JPG export is unavailable because html2canvas did not load.');
+        const message = 'JPG export is unavailable because html2canvas did not load.';
+        if (options.rethrow) throw new Error(message);
+        alert(message);
         return;
     }
 
@@ -6048,12 +6286,12 @@ async function handleExportJpg(options = {}) {
         const brandPrimary = getComputedStyle(document.documentElement)
             .getPropertyValue('--color-primary')
             .trim() || '#42d53b';
-        const printerFriendly = isPrinterFriendly(currentRecipe);
-        const macroBarColor = getRecipeColor(currentRecipe, 'macroBar', printerFriendly ? '#d9d9d9' : brandPrimary);
-        const recipeTitleColor = getRecipeColor(currentRecipe, 'title', printerFriendly ? '#222222' : '#ffffff');
-        const pageColor = getRecipeColor(currentRecipe, 'page', '#ffffff');
+        const printerFriendly = isPrinterFriendly(recipe);
+        const macroBarColor = getRecipeColor(recipe, 'macroBar', printerFriendly ? '#d9d9d9' : brandPrimary);
+        const recipeTitleColor = getRecipeColor(recipe, 'title', printerFriendly ? '#222222' : '#ffffff');
+        const pageColor = getRecipeColor(recipe, 'page', '#ffffff');
 
-        const baseFilename = options?.filenameBase || getExportTitle();
+        const baseFilename = options?.filenameBase || getExportTitle(recipe);
         const exportedFiles = [];
 
         for (let pageIndex = 0; pageIndex < recipePages.length; pageIndex += 1) {
@@ -6097,10 +6335,10 @@ async function handleExportJpg(options = {}) {
             // Fix hero image for export. html2canvas is unreliable with object-fit on img tags.
             const heroImage = clone.querySelector('.hero-image, .hero-image-layer');
             if (heroImage) {
-                const imgSettings = currentRecipe.imageSettings || { scale: 100, posX: 50, posY: 50 };
+                const imgSettings = recipe.imageSettings || { scale: 100, posX: 50, posY: 50 };
                 const heroImageExport = document.createElement('div');
                 heroImageExport.className = 'hero-image hero-image-export';
-                heroImageExport.style.backgroundImage = `url("${currentRecipe.image}")`;
+                heroImageExport.style.backgroundImage = `url("${recipe.image}")`;
                 heroImageExport.style.backgroundRepeat = 'no-repeat';
                 heroImageExport.style.backgroundSize = 'cover';
                 heroImageExport.style.backgroundPosition = `${imgSettings.posX}% ${imgSettings.posY}%`;
@@ -6260,21 +6498,22 @@ async function handleExportJpg(options = {}) {
             ctx.fillRect(0, 0, targetWidth, targetHeight);
             ctx.drawImage(canvas, 0, 0, targetWidth, targetHeight);
 
-            if (!printerFriendly && currentRecipe.image && heroRect) {
+            if (!printerFriendly && recipe.image && heroRect) {
                 try {
-                    const sourceHeroImage = await waitForRenderStep(() => loadImageElement(currentRecipe.image));
-                    drawHeroImageToCanvas(ctx, sourceHeroImage, heroRect, currentRecipe.imageSettings || { scale: 100, posX: 50, posY: 50 });
+                    const sourceHeroImage = await waitForRenderStep(() => loadImageElement(recipe.image, { cors: options.requireHeroImage }));
+                    drawHeroImageToCanvas(ctx, sourceHeroImage, heroRect, recipe.imageSettings || { scale: 100, posX: 50, posY: 50 });
 
                     if (heroOverlayCanvas) {
                         ctx.drawImage(heroOverlayCanvas, heroRect.x, heroRect.y, heroRect.width, heroRect.height);
                     }
                 } catch (heroError) {
                     signal?.throwIfAborted();
+                    if (options.requireHeroImage) throw new Error('The saved recipe photo could not be rendered.');
                     console.warn('Unable to redraw original hero image at export resolution.', heroError);
                 }
             }
 
-            if (cornerLogoRect && currentRecipe.showCornerLogo === true) {
+            if (cornerLogoRect && recipe.showCornerLogo === true) {
                 try {
                     const cornerLogoImage = await waitForRenderStep(() => loadImageElement(printerFriendly ? 'logo-grayscale.png' : 'logo.png'));
                     drawCornerLogoToCanvas(ctx, cornerLogoImage, cornerLogoRect, { printerFriendly });
@@ -6812,8 +7051,6 @@ async function handleMealPlannerRecipeUpdate(signal) {
     const markAsFixed = elements.mealPlannerMarkAsFixed().checked;
     const generateIngredientTags = elements.mealPlannerGenerateIngredientTags().checked;
     const updateDescription = elements.mealPlannerUpdateDescription().checked;
-    let updateToken;
-    let finalizing = false;
     try {
         updateMealPlannerExportStatus('Preparing replacement files…', 'working', 2);
         const recipe = await waitForExportStep(() => prepareRecipeForMealPlannerExport(currentRecipe), signal);
@@ -6831,51 +7068,17 @@ async function handleMealPlannerRecipeUpdate(signal) {
         }
         const replacePhoto = Boolean(recipe.image);
         const pages = await collectAirtableJpgAttachments(recipe, { signal });
-        const counts = {};
-        const stagedPages = pages.map((pageAttachment) => {
-            const pageIndex = counts[pageAttachment.fieldName] || 0;
-            counts[pageAttachment.fieldName] = pageIndex + 1;
-            return { pageAttachment, pageIndex };
-        });
-        signal.throwIfAborted();
-        updateMealPlannerExportStatus('Checking the selected Airtable recipe…', 'working', 56);
-        const session = await postMealPlannerExport({
-            action: 'begin-meal-planner-recipe-update', recordId, pageCounts: counts,
-            macros: recipe.macros, replacePhoto, markAsFixed, ingredientTags,
-            description: updateDescription ? recipe.description : undefined
-        }, { signal });
-        updateToken = session.updateToken;
-        const stage = { action: 'stage-meal-planner-recipe-update', updateToken };
-        for (const [index, page] of stagedPages.entries()) {
-            signal.throwIfAborted();
-            showAirtablePageUploadProgress(index, stagedPages.length);
-            await postMealPlannerExport({ ...stage, ...page });
-        }
-        if (replacePhoto) {
-            signal.throwIfAborted();
-            updateMealPlannerExportStatus('Uploading the recipe image…', 'working', 90);
-            await postMealPlannerExport({ ...stage, recipe: { title: recipe.title, image: recipe.image }, attachmentKind: 'photo' });
-        }
-        signal.throwIfAborted();
-        updateMealPlannerExportStatus('Uploading the recipe file…', 'working', 95);
-        await postMealPlannerExport({ ...stage, recipe, attachmentKind: 'file' });
-        signal.throwIfAborted();
         const saving = ['nutrition', 'files'];
         if (updateDescription) saving.push('description');
         if (generateIngredientTags) saving.push('ingredient tags');
         if (markAsFixed) saving.push('review status');
         const savingList = saving.length === 2 ? saving.join(' and ') : `${saving.slice(0, -1).join(', ')}, and ${saving.at(-1)}`;
-        updateMealPlannerExportStatus(`Saving ${savingList} in Airtable…`, 'working', 97);
-        finalizing = true;
-        const finish = { action: 'finish-meal-planner-recipe-update', updateToken };
-        let updated;
-        try {
-            updated = await postMealPlannerExport(finish);
-        } catch (error) {
-            if (signal.aborted || !(error instanceof TypeError)) throw error;
-            updated = await postMealPlannerExport(finish);
-        }
-        if (updated.id !== recordId) throw new Error('Airtable did not confirm the selected recipe update.');
+        const updated = await replaceMealPlannerRecipeFiles({
+            recordId, recipe, pages, signal,
+            macros: recipe.macros, replacePhoto, markAsFixed, ingredientTags,
+            description: updateDescription ? recipe.description : undefined,
+            savingMessage: `Saving ${savingList} in Airtable…`
+        });
         if (updated.markedAsFixed) cacheAirtableReviewNotes(recordId, updated.reviewNotes);
         resetMealPlannerUpdateOptions();
         mealPlannerRecipeOptions = mealPlannerRecipeOptions.map((record) => record.id === recordId ? updated : record);
@@ -6889,20 +7092,72 @@ async function handleMealPlannerRecipeUpdate(signal) {
             ? 'The Airtable update finished before it could be canceled.'
             : success, 'success', 100);
     } catch (error) {
+        updateMealPlannerExportStatus(error.message, signal.aborted ? 'canceled' : 'error');
+    }
+}
+
+async function replaceMealPlannerRecipeFiles({
+    recordId, recipe, pages, signal, macros, replacePhoto, markAsFixed, ingredientTags, description,
+    sourceRecipeFileId, savingMessage, report = updateMealPlannerExportStatus
+}) {
+    let updateToken;
+    let finalizing = false;
+    try {
+        const counts = {};
+        const stagedPages = pages.map((pageAttachment) => {
+            const pageIndex = counts[pageAttachment.fieldName] || 0;
+            counts[pageAttachment.fieldName] = pageIndex + 1;
+            return { pageAttachment, pageIndex };
+        });
+        signal?.throwIfAborted();
+        report('Checking the selected Airtable recipe…', 'working', 56);
+        const session = await postMealPlannerExport({
+            action: 'begin-meal-planner-recipe-update', recordId, pageCounts: counts,
+            macros, replacePhoto, markAsFixed, ingredientTags, description, sourceRecipeFileId
+        }, { signal });
+        updateToken = session.updateToken;
+        const stage = { action: 'stage-meal-planner-recipe-update', updateToken };
+        for (const [index, page] of stagedPages.entries()) {
+            signal?.throwIfAborted();
+            report(`Uploading JPG ${index + 1} of ${stagedPages.length} to Airtable…`, 'working', 60 + 30 * index / stagedPages.length);
+            await postMealPlannerExport({ ...stage, ...page });
+        }
+        if (replacePhoto) {
+            signal?.throwIfAborted();
+            report('Uploading the recipe image…', 'working', 90);
+            await postMealPlannerExport({ ...stage, recipe: { title: recipe.title, image: recipe.image }, attachmentKind: 'photo' });
+        }
+        signal?.throwIfAborted();
+        report('Uploading the recipe file…', 'working', 95);
+        await postMealPlannerExport({ ...stage, recipe, attachmentKind: 'file' });
+        signal?.throwIfAborted();
+        report(savingMessage, 'working', 97);
+        finalizing = true;
+        const finish = { action: 'finish-meal-planner-recipe-update', updateToken };
+        let updated;
+        try {
+            updated = await postMealPlannerExport(finish);
+        } catch (error) {
+            if (signal?.aborted || !(error instanceof TypeError)) throw error;
+            updated = await postMealPlannerExport(finish);
+        }
+        if (updated.id !== recordId) throw new Error('Airtable did not confirm the selected recipe update.');
+        return updated;
+    } catch (error) {
         let message = error.message || 'Unable to update the Airtable recipe.';
         let cleanupConfirmed = !updateToken;
         if (updateToken && !finalizing) {
-            if (!signal.aborted) {
-                updateMealPlannerExportStatus('Removing incomplete uploads…', 'working', elements.mealPlannerExportProgress().value);
+            if (!signal?.aborted) {
+                report('Removing incomplete uploads…', 'working');
             }
             const result = await postMealPlannerExport({
                 action: 'cancel-meal-planner-recipe-update', updateToken, beforeCommit: true
             }).catch(() => null);
             cleanupConfirmed = result?.canceled === true;
         }
-        if (signal.aborted) message = 'Export canceled.';
+        if (signal?.aborted) message = 'Export canceled.';
         if (!cleanupConfirmed) message += ' Check the selected Airtable record for any changes already sent.';
-        updateMealPlannerExportStatus(message, signal.aborted ? 'canceled' : 'error');
+        throw new Error(message, { cause: error });
     }
 }
 
@@ -6973,8 +7228,9 @@ function getMealPlannerIngredientNames(recipe = currentRecipe) {
     return names;
 }
 
-async function collectAirtableJpgAttachments(exportRecipe, { forMyPages = false, signal } = {}) {
-    const originalRecipe = JSON.parse(JSON.stringify(currentRecipe));
+async function collectAirtableJpgAttachments(exportRecipe, {
+    forMyPages = false, signal, requireHeroImage = false, report = updateMealPlannerExportStatus
+} = {}) {
     const variants = forMyPages ? [
         { label: 'standard', pageStyle: 'standard', showMacroBar: true, fieldName: 'Page' },
         { label: 'printer-friendly', pageStyle: 'printer-friendly', showMacroBar: true, fieldName: 'Page Printer Friendly', filenameSuffix: ' - Printer Friendly' }
@@ -6985,37 +7241,47 @@ async function collectAirtableJpgAttachments(exportRecipe, { forMyPages = false,
         { label: 'macro-free printer-friendly', pageStyle: 'printer-friendly', showMacroBar: false, fieldName: 'Printer Friendly Recipe PDF no macros' }
     ];
     const pageAttachments = [];
+    const pageStack = document.createElement('div');
+    const renderContainer = document.createElement('div');
+    renderContainer.className = 'airtable-render-stack';
+    renderContainer.inert = true;
+    renderContainer.append(pageStack);
+    document.body.append(renderContainer);
 
     try {
         for (const [index, variant] of variants.entries()) {
             signal?.throwIfAborted();
             const stage = `Rendering ${variant.label} JPGs (${index + 1} of ${variants.length})`;
             const renderProgress = (fraction) => 12 + 43 * (index + fraction) / variants.length;
-            updateMealPlannerExportStatus(`${stage}…`, 'working', renderProgress(0));
+            report(`${stage}…`, 'working', renderProgress(0));
 
-            currentRecipe = normalizeRecipe({
+            const recipe = normalizeRecipe({
                 ...exportRecipe,
                 pageStyle: variant.pageStyle,
                 showMacroBar: variant.showMacroBar,
                 image: variant.pageStyle === 'printer-friendly' ? '' : exportRecipe.image
             });
-            loadRecipeToForm(currentRecipe);
-            renderRecipePage();
-            await waitForExportStep(waitForPreviewRender, signal);
+            let layout;
+            renderRecipePage(recipe, pageStack, (callback) => { layout = callback; });
+            await waitForExportStep(() => document.fonts.ready, signal);
+            layout();
 
             const files = await handleExportJpg({
                 signal,
+                recipe,
+                recipePageStack: pageStack,
+                requireHeroImage,
                 manageButtonState: false,
                 rethrow: true,
                 collectFiles: true,
                 forcePageFilenames: true,
-                filenameBase: getExportTitle() + (variant.filenameSuffix || ''),
+                filenameBase: getExportTitle(recipe) + (variant.filenameSuffix || ''),
                 targetWidth: 1240,
                 targetHeight: 1754,
                 jpegQuality: 0.82,
                 onPageStart(pageIndex, pageCount) {
                     if (pageCount > 1) {
-                        updateMealPlannerExportStatus(`${stage} · Page ${pageIndex + 1} of ${pageCount}…`, 'working', renderProgress(pageIndex / pageCount));
+                        report(`${stage} · Page ${pageIndex + 1} of ${pageCount}…`, 'working', renderProgress(pageIndex / pageCount));
                     }
                 }
             });
@@ -7025,9 +7291,7 @@ async function collectAirtableJpgAttachments(exportRecipe, { forMyPages = false,
             })));
         }
     } finally {
-        currentRecipe = normalizeRecipe(originalRecipe);
-        loadRecipeToForm(currentRecipe);
-        renderRecipePage();
+        renderContainer.remove();
     }
 
     return pageAttachments;
@@ -8572,15 +8836,15 @@ function matchPortionVariationIconByName(name) {
     return fuzzyMatch?.id || '';
 }
 
-function getExportTitle() {
-    const title = (currentRecipe.title || '').trim() || 'Recipe';
+function getExportTitle(recipe = currentRecipe) {
+    const title = (recipe.title || '').trim() || 'Recipe';
     const suffixes = [];
 
-    if (isPrinterFriendly(currentRecipe) && !/(^| - )Printer Friendly( - |$)/i.test(title)) {
+    if (isPrinterFriendly(recipe) && !/(^| - )Printer Friendly( - |$)/i.test(title)) {
         suffixes.push('Printer Friendly');
     }
 
-    if (currentRecipe.showMacroBar === false && !/(^| - )no macros( - |$)/i.test(title)) {
+    if (recipe.showMacroBar === false && !/(^| - )no macros( - |$)/i.test(title)) {
         suffixes.push('no macros');
     }
 
@@ -9498,11 +9762,12 @@ function normalizeExternalUrl(url) {
     }
 }
 
-function loadImageElement(src) {
+function loadImageElement(src, { cors = false } = {}) {
     return new Promise((resolve, reject) => {
         const img = new Image();
         img.onload = () => resolve(img);
         img.onerror = reject;
+        if (cors && /^https?:/i.test(src)) img.crossOrigin = 'anonymous';
         img.src = src;
     });
 }

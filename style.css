@@ -2072,6 +2072,96 @@ body {
     cursor: not-allowed;
 }
 
+.recipe-batch-description {
+    margin: 0 0 4px;
+    color: #cad5df;
+    font-size: var(--editor-body-size);
+}
+
+#recipe-batch-search {
+    width: 100%;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid #46515c;
+    border-radius: 7px;
+    background: #202a34;
+    color: #edf2f7;
+    font: inherit;
+}
+
+.recipe-batch .recipe-browser-toolbar button {
+    padding: 5px 8px;
+}
+
+.recipe-batch-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.recipe-batch-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 12px;
+    padding: 8px 10px;
+    border-bottom: 1px solid #34404a;
+}
+
+.recipe-batch-row label {
+    display: flex;
+    gap: 9px;
+    align-items: start;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.recipe-batch-row input,
+.recipe-batch-progress {
+    accent-color: var(--color-primary);
+}
+
+.recipe-batch-row a,
+.recipe-batch-row[data-status="success"] .recipe-batch-row-status {
+    color: #9bdf8a;
+}
+
+.recipe-batch-details,
+.recipe-batch-row-status {
+    grid-column: 1 / -1;
+    padding-left: 23px;
+    color: #cad5df;
+    font-size: var(--editor-body-size);
+    overflow-wrap: anywhere;
+}
+
+.recipe-batch-details:empty,
+.recipe-batch-row-status:empty {
+    display: none;
+}
+
+.recipe-batch-row[data-status="error"] .recipe-batch-row-status {
+    color: #ffac9f;
+}
+
+.recipe-batch-progress {
+    flex: 0 0 auto;
+    width: 100%;
+}
+
+.recipe-batch .master-paste-status.canceled {
+    display: block;
+    color: #cbd6e1;
+    background: #202a34;
+}
+
+.airtable-render-stack {
+    position: fixed;
+    top: 0;
+    left: -9999px;
+    width: var(--page-width);
+    pointer-events: none;
+}
+
 @media (max-width: 730px) {
     .recipe-browser-grid {
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2701,12 +2791,12 @@ body {
     resize: vertical;
 }
 
-.ingredient-row .ingredient-name {
+.ingredient-row :is(.ingredient-name, .ingredient-amount) {
     width: 100%;
-}
-
-.ingredient-row .ingredient-amount {
-    width: 100%;
+    field-sizing: content;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    resize: none;
 }
 
 .ingredient-label-row {
@@ -4258,7 +4348,7 @@ body {
     gap: 24px;
 }
 
-.recipe-page-stack > #continuation-pages {
+.recipe-page-stack > .continuation-pages {
     display: flex;
     flex-direction: column;
     gap: 24px;
@@ -5050,7 +5140,7 @@ body {
         transform: none !important;
     }
 
-    .recipe-page-stack > #continuation-pages {
+    .recipe-page-stack > .continuation-pages {
         gap: 0;
     }
 
