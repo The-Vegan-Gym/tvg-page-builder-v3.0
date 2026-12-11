@@ -564,6 +564,8 @@ const elements = {
     showDescription: () => document.getElementById('show-description'),
     pageNumber: () => document.getElementById('page-number'),
     showMacroBar: () => document.getElementById('show-macro-bar'),
+    macroBarColor: () => document.getElementById('macro-bar-color'),
+    btnResetMacroBarColor: () => document.getElementById('btn-reset-macro-bar-color'),
     macroBarPrefix: () => document.getElementById('macro-bar-prefix'),
     calories: () => document.getElementById('calories'),
     protein: () => document.getElementById('protein'),
@@ -1231,6 +1233,22 @@ function renderAirtableLoadOptions() {
     selectAirtableLoadRecipe(matches.find(({ id }) => id === airtableLoadSelectedId));
 }
 
+function createAirtableRecipePhoto(thumbnailUrl, eagerImage) {
+    const photo = document.createElement('span');
+    photo.className = 'recipe-browser-card-photo';
+    if (thumbnailUrl) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.loading = eagerImage ? 'eager' : 'lazy';
+        img.decoding = 'async';
+        img.referrerPolicy = 'no-referrer';
+        img.addEventListener('error', () => img.remove(), { once: true });
+        img.src = thumbnailUrl;
+        photo.append(img);
+    }
+    return photo;
+}
+
 function createAirtableRecipeCard(recipe, showDetail, eagerImage) {
     const card = document.createElement('button');
     card.type = 'button';
@@ -1239,18 +1257,7 @@ function createAirtableRecipeCard(recipe, showDetail, eagerImage) {
     card.dataset.recipeId = recipe.id;
     const detail = [recipe.series, recipe.date?.slice(0, 10), recipe.id.slice(-6)].filter(Boolean).join(' · ');
     card.title = [recipe.title, detail].join(' · ');
-    const photo = document.createElement('span');
-    photo.className = 'recipe-browser-card-photo';
-    if (recipe.thumbnailUrl) {
-        const img = document.createElement('img');
-        img.alt = '';
-        img.loading = eagerImage ? 'eager' : 'lazy';
-        img.decoding = 'async';
-        img.referrerPolicy = 'no-referrer';
-        img.addEventListener('error', () => img.remove(), { once: true });
-        img.src = recipe.thumbnailUrl;
-        photo.append(img);
-    }
+    const photo = createAirtableRecipePhoto(recipe.thumbnailUrl, eagerImage);
     const badge = document.createElement('span');
     badge.className = 'recipe-browser-badge';
     badge.innerHTML = recipe.excluded ? '<span aria-hidden="true">⊘</span> Excluded' : '<span aria-hidden="true">✓</span> Included';
@@ -1400,7 +1407,7 @@ function canSelectBatchRecipe(recipe) {
 function renderRecipeBatch() {
     const recipes = getShownBatchRecipes();
     const list = document.getElementById('recipe-batch-list');
-    list.replaceChildren(...recipes.map((recipe) => {
+    list.replaceChildren(...recipes.map((recipe, index) => {
         const result = recipeBatchResults.get(recipe.id);
         const item = document.createElement('li');
         item.className = 'recipe-batch-row';
@@ -1412,22 +1419,30 @@ function renderRecipeBatch() {
         checkbox.value = recipe.id;
         checkbox.checked = recipeBatchSelected.has(recipe.id);
         checkbox.disabled = Boolean(recipeBatchRun) || !canSelectBatchRecipe(recipe);
+        const photo = createAirtableRecipePhoto(recipe.thumbnailUrl, index < 8);
+        photo.classList.add('recipe-batch-photo');
+        const info = document.createElement('span');
+        info.className = 'recipe-batch-info';
         const title = document.createElement('strong');
+        title.id = `recipe-batch-title-${recipe.id}`;
+        title.className = 'recipe-batch-title';
         title.textContent = recipe.title;
-        label.append(checkbox, title);
+        checkbox.setAttribute('aria-labelledby', title.id);
         const details = document.createElement('span');
         details.className = 'recipe-batch-details';
         details.textContent = [recipe.series, recipe.date?.slice(0, 10), recipe.excluded && 'Excluded'].filter(Boolean).join(' · ');
         const status = document.createElement('span');
         status.className = 'recipe-batch-row-status';
         status.textContent = result?.message || (recipe.hasRecipeFile ? '' : 'No recipe file');
+        info.append(title, details, status);
+        label.append(checkbox, photo, info);
         const link = document.createElement('a');
         link.href = recipe.url;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
         link.textContent = 'Airtable';
         link.setAttribute('aria-label', `Open ${recipe.title} in Airtable`);
-        item.append(label, link, details, status);
+        item.append(label, link);
         return item;
     }));
     const empty = document.getElementById('recipe-batch-empty');
@@ -2560,6 +2575,8 @@ function initializeFormListeners() {
     elements.showInstructionsHeader()?.addEventListener('change', updateRecipeFromForm);
     elements.showDirectionsContinuedHeader()?.addEventListener('change', updateRecipeFromForm);
     elements.showMacroBar()?.addEventListener('change', updateRecipeFromForm);
+    elements.macroBarColor().addEventListener('change', (event) => setMacroBarColor(event.currentTarget.value));
+    elements.btnResetMacroBarColor().addEventListener('click', () => setMacroBarColor(''));
     elements.showDescription()?.addEventListener('change', updateRecipeFromForm);
     elements.pageBottomMargin()?.addEventListener('input', () => {
         const value = getPageBottomMargin({ pageBottomMargin: elements.pageBottomMargin().value });
@@ -2968,6 +2985,7 @@ function loadRecipeToForm(recipe) {
     elements.pageNumber().value = recipe.pageNumber || '';
     elements.showCornerLogo().checked = recipe.showCornerLogo === true;
     elements.showMacroBar().checked = recipe.showMacroBar !== false;
+    syncMacroBarColorControl(recipe);
     elements.macroBarPrefix().value = recipe.macroBarPrefix || '';
     elements.calories().value = recipe.macros?.calories || '';
     elements.protein().value = recipe.macros?.protein || '';
@@ -3193,6 +3211,7 @@ function updateRecipeFromForm() {
         currentRecipe.image = '';
     }
 
+    syncMacroBarColorControl(currentRecipe);
     renderRecipePage();
     recordRecipeHistory(currentRecipe);
 }
@@ -3410,6 +3429,28 @@ function createTypographyStyle(recipe = currentRecipe) {
 function getRecipeColor(recipe, key, fallback = '') {
     const value = recipe.colors?.[key];
     return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+}
+
+function getDefaultMacroBarColor(recipe) {
+    if (isPrinterFriendly(recipe)) return '#d9d9d9';
+    return getComputedStyle(document.documentElement).getPropertyValue('--color-primary').trim() || '#42d53b';
+}
+
+function syncMacroBarColorControl(recipe) {
+    const color = getRecipeColor(recipe, 'macroBar');
+    elements.macroBarColor().value = color || getDefaultMacroBarColor(recipe);
+    elements.btnResetMacroBarColor().disabled = !color;
+}
+
+function setMacroBarColor(color) {
+    const colors = { ...currentRecipe.colors };
+    if (color) {
+        colors.macroBar = color;
+    } else {
+        delete colors.macroBar;
+    }
+    currentRecipe.colors = colors;
+    updateRecipeFromForm();
 }
 
 function getPrinterFriendlyHeroHeight(recipe = currentRecipe) {
@@ -6283,11 +6324,8 @@ async function handleExportJpg(options = {}) {
             throw new Error('No recipe pages found for JPG export.');
         }
 
-        const brandPrimary = getComputedStyle(document.documentElement)
-            .getPropertyValue('--color-primary')
-            .trim() || '#42d53b';
         const printerFriendly = isPrinterFriendly(recipe);
-        const macroBarColor = getRecipeColor(recipe, 'macroBar', printerFriendly ? '#d9d9d9' : brandPrimary);
+        const macroBarColor = getRecipeColor(recipe, 'macroBar') || getDefaultMacroBarColor(recipe);
         const recipeTitleColor = getRecipeColor(recipe, 'title', printerFriendly ? '#222222' : '#ffffff');
         const pageColor = getRecipeColor(recipe, 'page', '#ffffff');
 

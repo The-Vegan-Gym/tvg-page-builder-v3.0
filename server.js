@@ -540,7 +540,9 @@ function drawMacroBar(doc, recipe, layout) {
     const barY = layout.y - 12;
     const barWidth = Math.min(PAGE_WIDTH - (layout.marginX * 2), doc.widthOfString(barText) + 48);
     const barHeight = 27;
-    const color = recipe.pageStyle === 'printer-friendly' ? '#d9d9d9' : BRAND_GREEN;
+    const defaultColor = recipe.pageStyle === 'printer-friendly' ? '#d9d9d9' : BRAND_GREEN;
+    const customColor = recipe.colors?.macroBar;
+    const color = typeof customColor === 'string' && /^#[0-9a-f]{6}$/i.test(customColor) ? customColor : defaultColor;
 
     doc.roundedRect(barX, barY, barWidth, barHeight, 5).fill(color);
     doc.font('Helvetica-Bold')
