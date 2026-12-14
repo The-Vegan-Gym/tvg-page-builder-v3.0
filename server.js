@@ -530,6 +530,11 @@ function getPrinterTitleTopPaddingForPdf(recipe) {
     return Math.max(0, Math.min(120, parsed));
 }
 
+function getRecipeColor(recipe, key, fallback) {
+    const color = recipe.colors?.[key];
+    return typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color) ? color : fallback;
+}
+
 function drawMacroBar(doc, recipe, layout) {
     if (recipe.showMacroBar === false || !hasMacroData(recipe.macros)) {
         return;
@@ -541,13 +546,13 @@ function drawMacroBar(doc, recipe, layout) {
     const barWidth = Math.min(PAGE_WIDTH - (layout.marginX * 2), doc.widthOfString(barText) + 48);
     const barHeight = 27;
     const defaultColor = recipe.pageStyle === 'printer-friendly' ? '#d9d9d9' : BRAND_GREEN;
-    const customColor = recipe.colors?.macroBar;
-    const color = typeof customColor === 'string' && /^#[0-9a-f]{6}$/i.test(customColor) ? customColor : defaultColor;
+    const backgroundColor = getRecipeColor(recipe, 'macroBar', defaultColor);
+    const textColor = getRecipeColor(recipe, 'macroText', '#000000');
 
-    doc.roundedRect(barX, barY, barWidth, barHeight, 5).fill(color);
+    doc.roundedRect(barX, barY, barWidth, barHeight, 5).fill(backgroundColor);
     doc.font('Helvetica-Bold')
         .fontSize(11)
-        .fillColor('#000000')
+        .fillColor(textColor)
         .text(barText, barX + 20, barY + 8, { width: barWidth - 40 });
 }
 
@@ -738,19 +743,44 @@ function getInstructionStepText(step) {
 }
 
 function drawNotes(doc, recipe, column) {
-    (recipe.notes || []).forEach((note) => {
+    (recipe.notes || []).forEach((note, index) => {
         const height = Math.max(52, doc.heightOfString(note, { width: column.width - 54 }) + 24);
         column.y = ensureSpace(doc, column.y + 12, height + 12);
-        doc.roundedRect(column.x, column.y, column.width, height, 5).fill('#dbdbdb');
-        doc.font('Helvetica-Bold').fontSize(18).fillColor('#000000').text('!', column.x + 18, column.y + 15, {
-            width: 20,
-            align: 'center'
-        });
-        doc.font('Helvetica').fontSize(9.5).fillColor('#000000').text(note, column.x + 48, column.y + 14, {
+        const position = recipe.notePositions?.[index];
+        let x = column.x;
+        let y = column.y;
+        if (position && typeof position === 'object') {
+            const offsetX = Number.parseInt(position.x, 10) || 0;
+            const offsetY = Number.parseInt(position.y, 10) || 0;
+            // Browser positions use CSS pixels. PDFKit coordinates use points.
+            x = Math.max(0, Math.min(PAGE_WIDTH - column.width, x + offsetX * 0.75));
+            y = Math.max(0, Math.min(PAGE_HEIGHT - height, y + offsetY * 0.75));
+        }
+        doc.roundedRect(x, y, column.width, height, 5).fill('#dbdbdb');
+        drawNoteIcon(doc, recipe.noteIcons?.[index], x + 18, y + 15);
+        doc.font('Helvetica').fontSize(9.5).fillColor('#000000').text(note, x + 48, y + 14, {
             width: column.width - 62,
             lineGap: 2
         });
         column.y += height + 8;
+    });
+}
+
+function drawNoteIcon(doc, source, x, y) {
+    const data = typeof source === 'string' && source.length <= 250000
+        ? source.match(/^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/)
+        : null;
+    if (data) {
+        try {
+            doc.image(Buffer.from(data[1], 'base64'), x, y, { fit: [20, 20], align: 'center', valign: 'center' });
+            return;
+        } catch {
+            // Fall back to the default alert mark if the embedded image is damaged.
+        }
+    }
+    doc.font('Helvetica-Bold').fontSize(18).fillColor('#000000').text('!', x, y, {
+        width: 20,
+        align: 'center'
     });
 }
 

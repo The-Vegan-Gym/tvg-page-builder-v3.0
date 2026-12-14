@@ -353,6 +353,7 @@ body {
 
 .macro-bar-color-controls {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--spacing-sm);
 }
@@ -1122,6 +1123,19 @@ body {
     background-color: rgba(66, 213, 59, 0.05);
 }
 
+.page-2-image-picker {
+    align-self: stretch;
+    display: grid;
+    place-items: center;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font: inherit;
+    cursor: pointer;
+}
+
 .image-upload-area.has-image {
     padding: var(--spacing-sm);
 }
@@ -1334,13 +1348,15 @@ body {
     color: #b7c2ce;
 }
 
-.layout-control-container .slider-value-input {
+.layout-control-container .slider-value-input,
+.note-position-controls input[type="number"] {
     background: #0f1318;
     border: 1px solid #303943;
     color: #e7edf3;
 }
 
-.layout-control-container .slider-value-input:focus {
+.layout-control-container .slider-value-input:focus,
+.note-position-controls input[type="number"]:focus {
     outline: none;
     border-color: var(--color-primary);
     box-shadow: 0 0 0 3px rgba(66, 213, 59, 0.2);
@@ -2857,16 +2873,117 @@ body {
 }
 
 .note-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: var(--spacing-sm);
     align-items: flex-start;
-    margin-bottom: var(--spacing-sm);
+    margin-bottom: var(--spacing-md);
 }
 
 .note-text-input {
-    flex: 1;
     min-height: 144px;
     resize: vertical;
+}
+
+.note-position-settings {
+    grid-column: 1 / -1;
+}
+
+.note-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--spacing-sm) var(--spacing-md);
+}
+
+.note-row-actions .note-icon-trigger {
+    display: inline-flex;
+    flex: 0 0 auto;
+    align-items: center;
+    gap: var(--spacing-sm);
+}
+
+.note-icon-trigger img,
+.note-icon-choice-image {
+    object-fit: contain;
+    background: #f0f2f4;
+    border-radius: var(--radius-sm);
+}
+
+.note-icon-trigger img {
+    width: 24px;
+    height: 24px;
+    padding: 3px;
+}
+
+.note-icon-dialog {
+    width: min(540px, calc(100% - 32px));
+    max-height: min(600px, calc(100dvh - 32px));
+    margin: auto;
+    padding: 0;
+    border: 1px solid #303943;
+}
+
+.note-icon-dialog:not([open]) {
+    display: none;
+}
+
+.note-icon-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.6);
+}
+
+.note-icon-dialog .equipment-upload-button {
+    flex: 0 0 auto;
+}
+
+.note-icon-grid {
+    grid-template-columns: repeat(auto-fit, minmax(86px, 1fr));
+    gap: var(--spacing-sm);
+}
+
+.note-icon-grid .equipment-item {
+    padding: var(--spacing-sm);
+}
+
+.note-icon-choice-image {
+    width: 40px;
+    height: 40px;
+    padding: 7px;
+    margin-bottom: var(--spacing-xs);
+}
+
+.note-position-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+    color: #b7c2ce;
+    font-size: var(--editor-label-size);
+    cursor: pointer;
+}
+
+.note-position-toggle input {
+    accent-color: var(--color-primary);
+}
+
+.note-position-controls[hidden] {
+    display: none;
+}
+
+.note-position-controls label {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    gap: var(--spacing-sm);
+}
+
+.note-position-controls input[type="range"] {
+    min-width: 0;
+}
+
+.note-position-controls input[type="range"]:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 3px;
 }
 
 .instruction-row {
@@ -4575,10 +4692,6 @@ body {
     letter-spacing: 0.5px;
 }
 
-.macro-bar-content .macro-divider {
-    color: var(--color-black);
-}
-
 /* Description */
 .description-section {
     padding: var(--spacing-16) 0;
@@ -5064,6 +5177,10 @@ body {
     overflow: visible;
 }
 
+.note-callout[data-note-offset-x] {
+    z-index: 15;
+}
+
 .flow-column .note-section-wrapper {
     align-items: stretch;
 }
@@ -5103,9 +5220,11 @@ body {
         rotate(var(--note-icon-rotation, 0deg)) scale(var(--note-icon-scale, 1.5));
 }
 
-.note-icon svg {
+.note-icon svg,
+.note-icon img {
     width: 100%;
     height: 100%;
+    object-fit: contain;
 }
 
 .note-text {

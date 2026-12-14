@@ -245,6 +245,18 @@
                             <span>Show corner logo</span>
                         </label>
                     </div>
+                    <div class="form-group">
+                        <label for="page-2-image">Page 2 Image</label>
+                        <div class="image-upload-area" id="page-2-image-upload-area">
+                            <input type="file" id="page-2-image" accept="image/*" hidden>
+                            <button type="button" id="btn-choose-page-2-image" class="page-2-image-picker" aria-label="Choose Page 2 Image" aria-describedby="page-2-image-hint">
+                                <span class="upload-placeholder">Choose Page 2 Image</span>
+                                <img id="page-2-image-preview" class="image-preview-thumb" alt="">
+                            </button>
+                            <button type="button" id="btn-remove-page-2-image" class="btn-remove-hero-image" aria-label="Remove page 2 image">×</button>
+                        </div>
+                        <p class="form-hint" id="page-2-image-hint">Replaces the header image on page 2 of a Standard layout. In a recipe, use Next Page in Ingredients or Steps to start a new page.</p>
+                    </div>
                 </section>
 
                 <!-- Macros Section -->
@@ -254,11 +266,20 @@
                         <input type="checkbox" id="show-macro-bar" name="showMacroBar" checked>
                         <span>Show Macro Bar</span>
                     </label>
-                    <div class="form-group">
-                        <label for="macro-bar-color">Macro Bar Color</label>
-                        <div class="macro-bar-color-controls">
-                            <input type="color" id="macro-bar-color" value="#42d53b">
-                            <button type="button" id="btn-reset-macro-bar-color" class="btn-secondary" disabled>Use Default</button>
+                    <div class="macro-inputs">
+                        <div class="form-group">
+                            <label for="macro-bar-color">Macro Bar Color</label>
+                            <div class="macro-bar-color-controls">
+                                <input type="color" id="macro-bar-color" value="#42d53b">
+                                <button type="button" id="btn-reset-macro-bar-color" class="btn-secondary" aria-label="Use Default Macro Bar Color" disabled>Use Default</button>
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label for="macro-bar-text-color">Text Color</label>
+                            <div class="macro-bar-color-controls">
+                                <input type="color" id="macro-bar-text-color" value="#000000">
+                                <button type="button" id="btn-reset-macro-bar-text-color" class="btn-secondary" aria-label="Use Default Macro Bar Text Color" disabled>Use Default</button>
+                            </div>
                         </div>
                     </div>
                     <div class="form-group">
@@ -417,7 +438,7 @@
                 <!-- Notes Section -->
                 <section class="form-section" data-section-key="notes">
                     <h2>Notes/Callouts (Optional)</h2>
-                    <p class="form-hint">Add text before a colon to make it bold (e.g., "Note:" or "Prep Tip:")</p>
+                    <p class="form-hint">Each line bolds its label through the first colon, like “Prep Time:”.</p>
                     <div id="notes-list"></div>
                     <button type="button" id="add-note" class="btn-add">+ Add Note</button>
                 </section>
@@ -782,6 +803,21 @@
     <div class="print-only" id="print-page">
         <!-- Clone of recipe page for printing -->
     </div>
+
+    <dialog class="equipment-modal note-icon-dialog" id="note-icon-dialog" aria-labelledby="note-icon-heading">
+        <div class="equipment-modal-header">
+            <h3 id="note-icon-heading">Choose Note Icon</h3>
+            <form method="dialog">
+                <button type="submit" class="btn-close-modal" aria-label="Close icon picker">&times;</button>
+            </form>
+        </div>
+        <div class="equipment-upload-bar">
+            <button type="button" class="btn-secondary equipment-upload-button" id="btn-upload-note-icon">Upload Icon</button>
+            <input type="file" id="note-icon-upload" accept="image/svg+xml,image/png,image/jpeg,image/webp,.svg" hidden>
+            <span class="equipment-upload-status" id="note-icon-upload-status" role="status"></span>
+        </div>
+        <div class="equipment-grid note-icon-grid" id="note-icon-grid"></div>
+    </dialog>
 
     <!-- Equipment Selection Overlay -->
     <div class="equipment-overlay" id="equipment-overlay">

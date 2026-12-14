@@ -79,6 +79,14 @@ const NOTE_ICON_CONTROLS = [
     { key: 'noteIconRotation', id: 'note-icon-rotation', min: -180, max: 180, defaultValue: 0 },
     { key: 'noteIconScale', id: 'note-icon-scale', min: 25, max: 200, defaultValue: 150 }
 ];
+const NOTE_POSITION_LIMITS = { x: 800, y: 1125 };
+const NOTE_ICON_FILES = [
+    'Alert.svg', 'clock.svg', 'info.svg', 'notes.svg', 'notes-icon.svg', 'nutrition.svg',
+    'ingredients.svg', 'steps.svg', 'cart.svg', 'link.svg', 'image.svg', 'description.svg',
+    'artificial-icon.svg', 'export.svg', 'focus.svg', 'handle.svg', 'layout.svg', 'left aligned.svg',
+    'move down.svg', 'move up.svg', 'redo.svg', 'right aligned.svg', 'settings.svg', 'split.svg', 'undo.svg'
+];
+const NOTE_ICON_UPLOAD_LIMIT = 5 * 1024 * 1024;
 
 /**
  * Empty recipe template (starts blank)
@@ -98,6 +106,7 @@ const EMPTY_RECIPE = {
     printerTitleTopPadding: 70,
     printerTitleMacroSpacing: 35,
     image: "",
+    pageTwoImage: "",
     heroHeight: 309,
     imageSettings: {
         scale: 100,
@@ -143,6 +152,8 @@ const EMPTY_RECIPE = {
     instructionSections: [],
     instructions: [],
     notes: [],
+    notePositions: [],
+    noteIcons: [],
     pageBottomMargin: 20,
     continuationContentSpacing: 50,
     pageNumber: ""
@@ -191,7 +202,8 @@ const SECTION_INFO_CONTENT = {
         items: [
             'Hero Image uploads the main image used in the page header.',
             'Zoom, height, and position controls adjust how the image is cropped.',
-            'Show corner logo adds the TVG logo mark to the top-right corner.'
+            'Show corner logo adds the TVG logo mark to the top-right corner.',
+            'Page 2 Image replaces the header image on the second page of a Standard layout.'
         ]
     },
     nutritionInformation: {
@@ -254,7 +266,9 @@ const SECTION_INFO_CONTENT = {
         title: 'Notes/Callouts',
         items: [
             'Notes create callout boxes for reminders, prep tips, or warnings.',
-            'Text before a colon is bolded automatically, such as “Note:” or “Prep Tip:”.',
+            'On each line, the label and its first colon are bolded automatically.',
+            'Change Icon lets you choose or upload an icon for a single note.',
+            'Override position moves an individual callout from its automatic location on the same page.',
             'Leave this section empty when no callouts are needed.'
         ]
     },
@@ -344,6 +358,7 @@ function normalizeRecipe(recipe = {}) {
         ...recipe,
         ...getIngredientLayout(recipe),
         ...getNoteIconPlacement(recipe),
+        pageTwoImage: typeof recipe.pageTwoImage === 'string' ? recipe.pageTwoImage : '',
         imageSettings: {
             ...EMPTY_RECIPE.imageSettings,
             ...(recipe.imageSettings || {})
@@ -373,6 +388,15 @@ function normalizeRecipe(recipe = {}) {
         portionVariations: Array.isArray(recipe.portionVariations) ? recipe.portionVariations : [],
         portionVariationSections: Array.isArray(recipe.portionVariationSections) ? recipe.portionVariationSections : []
     };
+
+    const notePositions = Array.isArray(recipe.notePositions)
+        ? recipe.notePositions.slice(0, normalized.notes.length).map(getNotePosition)
+        : [];
+    normalized.notePositions = notePositions.some(Boolean) ? notePositions : [];
+    const noteIcons = Array.isArray(recipe.noteIcons)
+        ? recipe.noteIcons.slice(0, normalized.notes.length).map(normalizeNoteIcon)
+        : [];
+    normalized.noteIcons = noteIcons.some(Boolean) ? noteIcons : [];
 
     normalized.portionVariationSections = normalized.portionVariationSections
         .map((section) => ({
@@ -548,6 +572,11 @@ const elements = {
     imageUploadArea: () => document.getElementById('image-upload-area'),
     imagePreviewThumb: () => document.getElementById('image-preview-thumb'),
     btnRemoveHeroImage: () => document.getElementById('btn-remove-hero-image'),
+    pageTwoImage: () => document.getElementById('page-2-image'),
+    pageTwoImageUploadArea: () => document.getElementById('page-2-image-upload-area'),
+    pageTwoImagePreview: () => document.getElementById('page-2-image-preview'),
+    btnChoosePageTwoImage: () => document.getElementById('btn-choose-page-2-image'),
+    btnRemovePageTwoImage: () => document.getElementById('btn-remove-page-2-image'),
     uploadPlaceholder: () => document.getElementById('upload-placeholder'),
     imageControls: () => document.getElementById('image-controls'),
     imageScale: () => document.getElementById('image-scale'),
@@ -566,6 +595,8 @@ const elements = {
     showMacroBar: () => document.getElementById('show-macro-bar'),
     macroBarColor: () => document.getElementById('macro-bar-color'),
     btnResetMacroBarColor: () => document.getElementById('btn-reset-macro-bar-color'),
+    macroBarTextColor: () => document.getElementById('macro-bar-text-color'),
+    btnResetMacroBarTextColor: () => document.getElementById('btn-reset-macro-bar-text-color'),
     macroBarPrefix: () => document.getElementById('macro-bar-prefix'),
     calories: () => document.getElementById('calories'),
     protein: () => document.getElementById('protein'),
@@ -618,6 +649,10 @@ const elements = {
     addInstructionSection: () => document.getElementById('add-instruction-section'),
     notesList: () => document.getElementById('notes-list'),
     addNote: () => document.getElementById('add-note'),
+    noteIconDialog: () => document.getElementById('note-icon-dialog'),
+    noteIconGrid: () => document.getElementById('note-icon-grid'),
+    noteIconUpload: () => document.getElementById('note-icon-upload'),
+    noteIconUploadStatus: () => document.getElementById('note-icon-upload-status'),
     pageBottomMargin: () => document.getElementById('page-bottom-margin'),
     pageBottomMarginValue: () => document.getElementById('page-bottom-margin-value'),
 
@@ -2575,8 +2610,10 @@ function initializeFormListeners() {
     elements.showInstructionsHeader()?.addEventListener('change', updateRecipeFromForm);
     elements.showDirectionsContinuedHeader()?.addEventListener('change', updateRecipeFromForm);
     elements.showMacroBar()?.addEventListener('change', updateRecipeFromForm);
-    elements.macroBarColor().addEventListener('change', (event) => setMacroBarColor(event.currentTarget.value));
-    elements.btnResetMacroBarColor().addEventListener('click', () => setMacroBarColor(''));
+    elements.macroBarColor().addEventListener('change', (event) => setMacroBarColor('macroBar', event.currentTarget.value));
+    elements.btnResetMacroBarColor().addEventListener('click', () => setMacroBarColor('macroBar', ''));
+    elements.macroBarTextColor().addEventListener('change', (event) => setMacroBarColor('macroText', event.currentTarget.value));
+    elements.btnResetMacroBarTextColor().addEventListener('click', () => setMacroBarColor('macroText', ''));
     elements.showDescription()?.addEventListener('change', updateRecipeFromForm);
     elements.pageBottomMargin()?.addEventListener('input', () => {
         const value = getPageBottomMargin({ pageBottomMargin: elements.pageBottomMargin().value });
@@ -2642,6 +2679,13 @@ function initializeFormListeners() {
 
     elements.heroImage()?.addEventListener('change', handleImageUpload);
     elements.imagePreviewThumb()?.addEventListener('error', handleHeroImageLoadError);
+    elements.btnChoosePageTwoImage().addEventListener('click', () => elements.pageTwoImage().click());
+    elements.pageTwoImage().addEventListener('change', handlePageTwoImageUpload);
+    elements.btnRemovePageTwoImage().addEventListener('click', () => {
+        elements.pageTwoImage().value = '';
+        setPageTwoImageSource('');
+        elements.btnChoosePageTwoImage().focus();
+    });
 
     // Image controls
     elements.imageScale()?.addEventListener('input', () => {
@@ -2800,6 +2844,7 @@ function initializeButtonListeners() {
     initializeMasterPasteAiControls();
     initializePreviewAiControls();
     initializePreviewReviewNotes();
+    initializeNoteIconPicker();
     elements.btnFillAll()?.addEventListener('click', handleFillAll);
     elements.btnApplyMasterPasteAi()?.addEventListener('click', () => handleGenerateMasterPasteAi('apply'));
     elements.btnGenerateMasterPasteAi()?.addEventListener('click', () => handleGenerateMasterPasteAi('recipe'));
@@ -2985,7 +3030,7 @@ function loadRecipeToForm(recipe) {
     elements.pageNumber().value = recipe.pageNumber || '';
     elements.showCornerLogo().checked = recipe.showCornerLogo === true;
     elements.showMacroBar().checked = recipe.showMacroBar !== false;
-    syncMacroBarColorControl(recipe);
+    syncMacroBarColorControls(recipe);
     elements.macroBarPrefix().value = recipe.macroBarPrefix || '';
     elements.calories().value = recipe.macros?.calories || '';
     elements.protein().value = recipe.macros?.protein || '';
@@ -3054,6 +3099,8 @@ function loadRecipeToForm(recipe) {
         elements.imageUploadArea().classList.remove('has-image');
         setImageControlsDisabled(true);
     }
+    elements.pageTwoImage().value = '';
+    syncPageTwoImageControl(recipe.pageTwoImage);
 
     // Load materials and update preview
     currentRecipe = recipe;
@@ -3105,9 +3152,10 @@ function loadRecipeToForm(recipe) {
     // Load notes
     const notesList = elements.notesList();
     if (notesList) {
+        if (elements.noteIconDialog().open) elements.noteIconDialog().close();
         notesList.innerHTML = '';
-        (recipe.notes || []).forEach((noteText) => {
-            addNoteRow(noteText);
+        recipe.notes.forEach((noteText, index) => {
+            addNoteRow(noteText, recipe.notePositions[index], recipe.noteIcons[index]);
         });
     }
 
@@ -3198,7 +3246,7 @@ function updateRecipeFromForm() {
         ingredientSections,
         instructionSections,
         instructions: instructionSections[0]?.steps || getInstructionsFromForm(),
-        notes: getNotesFromForm(),
+        ...getNotesFromForm(),
         pageBottomMargin: getPageBottomMargin({ pageBottomMargin: elements.pageBottomMargin()?.value }),
         continuationContentSpacing: getContinuationContentSpacing({ continuationContentSpacing: elements.continuationContentSpacing()?.value }),
         pageNumber: elements.pageNumber()?.value || ''
@@ -3211,7 +3259,7 @@ function updateRecipeFromForm() {
         currentRecipe.image = '';
     }
 
-    syncMacroBarColorControl(currentRecipe);
+    syncMacroBarColorControls(currentRecipe);
     renderRecipePage();
     recordRecipeHistory(currentRecipe);
 }
@@ -3436,18 +3484,21 @@ function getDefaultMacroBarColor(recipe) {
     return getComputedStyle(document.documentElement).getPropertyValue('--color-primary').trim() || '#42d53b';
 }
 
-function syncMacroBarColorControl(recipe) {
-    const color = getRecipeColor(recipe, 'macroBar');
-    elements.macroBarColor().value = color || getDefaultMacroBarColor(recipe);
-    elements.btnResetMacroBarColor().disabled = !color;
+function syncMacroBarColorControls(recipe) {
+    const backgroundColor = getRecipeColor(recipe, 'macroBar');
+    const textColor = getRecipeColor(recipe, 'macroText');
+    elements.macroBarColor().value = backgroundColor || getDefaultMacroBarColor(recipe);
+    elements.btnResetMacroBarColor().disabled = !backgroundColor;
+    elements.macroBarTextColor().value = textColor || '#000000';
+    elements.btnResetMacroBarTextColor().disabled = !textColor;
 }
 
-function setMacroBarColor(color) {
+function setMacroBarColor(key, color) {
     const colors = { ...currentRecipe.colors };
     if (color) {
-        colors.macroBar = color;
+        colors[key] = color;
     } else {
-        delete colors.macroBar;
+        delete colors[key];
     }
     currentRecipe.colors = colors;
     updateRecipeFromForm();
@@ -3724,9 +3775,166 @@ function getInstructionsFromForm() {
 }
 
 function getNotesFromForm() {
-    return Array.from(elements.notesList()?.querySelectorAll('.note-text-input') || [])
-        .map(textarea => textarea.value)
-        .filter(text => text.trim());
+    const notes = [];
+    const notePositions = [];
+    const noteIcons = [];
+    for (const row of elements.notesList().querySelectorAll('.note-row')) {
+        const text = row.querySelector('.note-text-input').value;
+        if (!text.trim()) continue;
+        notes.push(text);
+        const position = row.querySelector('.note-position-override').checked
+            ? getNotePosition({
+                x: row.querySelector('[data-note-axis="x"]').value,
+                y: row.querySelector('[data-note-axis="y"]').value
+            })
+            : null;
+        notePositions.push(position);
+        noteIcons.push(normalizeNoteIcon(row.dataset.noteIcon));
+    }
+    return {
+        notes,
+        notePositions: notePositions.some(Boolean) ? notePositions : [],
+        noteIcons: noteIcons.some(Boolean) ? noteIcons : []
+    };
+}
+
+function getNotePosition(position) {
+    if (!position || typeof position !== 'object') return null;
+    return Object.fromEntries(Object.entries(NOTE_POSITION_LIMITS).map(([axis, limit]) => {
+        const offset = Number.parseInt(position[axis], 10);
+        return [axis, Number.isFinite(offset) ? Math.max(-limit, Math.min(limit, offset)) : 0];
+    }));
+}
+
+function matchNoteSettings(recipe, notes) {
+    if (!recipe.notePositions?.length && !recipe.noteIcons?.length) return { notePositions: [], noteIcons: [] };
+    const settingsByText = new Map();
+    recipe.notes.forEach((text, index) => {
+        if (!settingsByText.has(text)) settingsByText.set(text, []);
+        settingsByText.get(text).push({ position: recipe.notePositions?.[index], icon: recipe.noteIcons?.[index] });
+    });
+    const settings = notes.map(text => settingsByText.get(text)?.shift());
+    return {
+        notePositions: settings.map(note => note?.position ?? null),
+        noteIcons: settings.map(note => note?.icon ?? '')
+    };
+}
+
+function normalizeNoteIcon(icon) {
+    if (typeof icon !== 'string' || icon === 'Alert.svg') return '';
+    if (NOTE_ICON_FILES.includes(icon)) return icon;
+    return icon.length <= 250000 && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(icon) ? icon : '';
+}
+
+function getNoteIconSource(icon) {
+    return icon.startsWith('data:') ? icon : `Icons/${encodeURIComponent(icon || 'Alert.svg')}`;
+}
+
+function setNoteRowIcon(row, icon) {
+    row.dataset.noteIcon = normalizeNoteIcon(icon);
+    row.querySelector('.note-icon-trigger img').src = getNoteIconSource(row.dataset.noteIcon);
+}
+
+function applyNoteIcon(row, icon) {
+    if (!row?.isConnected) return;
+    setNoteRowIcon(row, icon);
+    updateRecipeFromForm();
+    elements.noteIconDialog().close();
+}
+
+function openNoteIconPicker(row) {
+    const dialog = elements.noteIconDialog();
+    const grid = elements.noteIconGrid();
+    const selected = row.dataset.noteIcon;
+    const uploads = Array.from(new Set(
+        Array.from(elements.notesList().querySelectorAll('.note-row'), note => note.dataset.noteIcon)
+            .filter(icon => icon.startsWith('data:'))
+    ));
+    const options = [
+        { icon: '', label: 'Default Alert' },
+        ...uploads.map((icon, index) => ({ icon, label: uploads.length === 1 ? 'Uploaded Icon' : `Uploaded Icon ${index + 1}` })),
+        ...NOTE_ICON_FILES.slice(1).map(icon => ({ icon, label: titleizeFileName(icon) }))
+    ];
+    grid.replaceChildren(...options.map(({ icon, label }) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'equipment-item';
+        button.classList.toggle('selected', icon === selected);
+        button.setAttribute('aria-pressed', String(icon === selected));
+
+        const image = document.createElement('img');
+        image.className = 'note-icon-choice-image';
+        image.src = getNoteIconSource(icon);
+        image.alt = '';
+
+        const name = document.createElement('span');
+        name.className = 'equipment-name';
+        name.textContent = label;
+        button.append(image, name);
+        button.addEventListener('click', () => applyNoteIcon(row, icon));
+        return button;
+    }));
+
+    const input = elements.noteIconUpload();
+    input.value = '';
+    input.onchange = (event) => handleNoteIconUpload(event, row);
+    elements.noteIconUploadStatus().textContent = '';
+    dialog.showModal();
+    grid.querySelector('.selected')?.focus();
+}
+
+function initializeNoteIconPicker() {
+    const dialog = elements.noteIconDialog();
+    const input = elements.noteIconUpload();
+    document.getElementById('btn-upload-note-icon').addEventListener('click', () => input.click());
+    dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) dialog.close();
+    });
+    dialog.addEventListener('close', () => {
+        if (dialog.open) return;
+        input.value = '';
+        input.onchange = null;
+    });
+}
+
+async function handleNoteIconUpload(event, row) {
+    const input = event.currentTarget;
+    const file = input.files[0];
+    if (!file) return;
+    const status = elements.noteIconUploadStatus();
+    const extension = file.name.split('.').pop().toLowerCase();
+    const types = { svg: 'image/svg+xml', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+    const type = Object.values(types).includes(file.type) ? file.type : types[extension];
+    if (!type || !file.size || file.size > NOTE_ICON_UPLOAD_LIMIT) {
+        status.textContent = 'Choose an SVG, PNG, JPG, or WebP icon up to 5 MB.';
+        input.value = '';
+        return;
+    }
+
+    status.textContent = 'Loading icon…';
+    try {
+        const source = await fileToDataUrl(new File([file], file.name, { type }));
+        const icon = await rasterizeNoteIcon(source);
+        if (input.files[0] === file && elements.noteIconDialog().open) applyNoteIcon(row, icon);
+    } catch {
+        if (input.files[0] === file) status.textContent = 'Could not open that image. Choose another icon.';
+    } finally {
+        if (input.files[0] === file) input.value = '';
+    }
+}
+
+async function rasterizeNoteIcon(source) {
+    // SVG is decoded as an image and saved as pixels, never inserted as markup.
+    const image = await loadImageElement(source);
+    if (!image.naturalWidth || !image.naturalHeight) throw new Error('Icon has no dimensions.');
+    const size = 192;
+    const scale = size / Math.max(image.naturalWidth, image.naturalHeight);
+    const width = image.naturalWidth * scale;
+    const height = image.naturalHeight * scale;
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = size;
+    canvas.getContext('2d').drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+    return canvas.toDataURL('image/png');
 }
 
 function getInstructionSectionsForForm(recipe) {
@@ -4552,7 +4760,7 @@ function addPortionVariationRow(variation = {}, container = null) {
 /**
  * Add a new note row to the form
  */
-function addNoteRow(text = '') {
+function addNoteRow(text = '', position = null, icon = '') {
     const container = elements.notesList();
     if (!container) return;
 
@@ -4561,9 +4769,62 @@ function addNoteRow(text = '') {
     row.innerHTML = `
         <textarea class="note-text-input" rows="6" placeholder="e.g., Note: Press tofu for 15 minutes to remove excess moisture.">${escapeHtml(text)}</textarea>
         <button type="button" class="btn-remove" title="Remove">×</button>
+        <div class="note-position-settings">
+            <div class="note-row-actions">
+                <button type="button" class="btn-secondary note-icon-trigger" aria-haspopup="dialog">
+                    <img alt="">
+                    <span>Change Icon</span>
+                </button>
+                <label class="note-position-toggle">
+                    <input type="checkbox" class="note-position-override" ${position ? 'checked' : ''}>
+                    <span>Override position</span>
+                </label>
+            </div>
+            <div class="image-controls note-position-controls" role="group" aria-label="Note position" ${position ? '' : 'hidden'}>
+                ${Object.entries(NOTE_POSITION_LIMITS).map(([axis, limit]) => `
+                    <div class="image-control-row">
+                        <label>
+                            <span>${axis.toUpperCase()} offset</span>
+                            <input type="range" data-note-axis="${axis}" min="-${limit}" max="${limit}" value="${position?.[axis] ?? 0}">
+                        </label>
+                        <div class="slider-value-field">
+                            <input type="number" data-note-value="${axis}" aria-label="${axis.toUpperCase()} offset in pixels"
+                                min="-${limit}" max="${limit}" value="${position?.[axis] ?? 0}">
+                            <span>px</span>
+                        </div>
+                    </div>
+                `).join('')}
+                <p class="form-hint">Positive values move the note right or down from its automatic position.</p>
+            </div>
+        </div>
     `;
 
+    setNoteRowIcon(row, icon);
+    row.querySelector('.note-icon-trigger').addEventListener('click', () => openNoteIconPicker(row));
     row.querySelector('.note-text-input').addEventListener('input', debounce(updateRecipeFromForm, 150));
+    const override = row.querySelector('.note-position-override');
+    const controls = row.querySelector('.note-position-controls');
+    override.addEventListener('change', () => {
+        controls.hidden = !override.checked;
+        updateRecipeFromForm();
+    });
+    for (const slider of controls.querySelectorAll('[data-note-axis]')) {
+        const number = controls.querySelector(`[data-note-value="${slider.dataset.noteAxis}"]`);
+        slider.addEventListener('input', () => {
+            number.value = slider.value;
+            updateRecipeFromForm();
+        });
+        number.addEventListener('input', () => {
+            if (!Number.isFinite(number.valueAsNumber) || !number.validity.valid) return;
+            slider.value = number.value;
+            updateRecipeFromForm();
+        });
+        number.addEventListener('change', () => {
+            slider.value = getClampedControlValue(number, slider, Number(slider.value));
+            number.value = slider.value;
+            updateRecipeFromForm();
+        });
+    }
     row.querySelector('.btn-remove').addEventListener('click', () => {
         row.remove();
         updateRecipeFromForm();
@@ -4997,6 +5258,39 @@ function handleHeroImageLoadError() {
     alert('Unable to load that image.');
 }
 
+async function handlePageTwoImageUpload(event) {
+    const input = event.currentTarget;
+    const file = input.files[0];
+    if (!file) return;
+
+    try {
+        const imageSource = await fileToDataUrl(file);
+        await loadImageElement(imageSource);
+        if (input.files[0] === file) setPageTwoImageSource(imageSource);
+    } catch {
+        if (input.files[0] === file) handleHeroImageLoadError();
+    } finally {
+        if (input.files[0] === file) input.value = '';
+    }
+}
+
+function syncPageTwoImageControl(imageSource) {
+    const preview = elements.pageTwoImagePreview();
+    if (imageSource) {
+        preview.src = imageSource;
+    } else {
+        preview.removeAttribute('src');
+    }
+    elements.pageTwoImageUploadArea().classList.toggle('has-image', Boolean(imageSource));
+}
+
+function setPageTwoImageSource(imageSource) {
+    currentRecipe.pageTwoImage = imageSource;
+    syncPageTwoImageControl(imageSource);
+    renderRecipePage();
+    recordRecipeHistory(currentRecipe);
+}
+
 function setHeroImageSource(imageSource) {
     if (!imageSource) return;
 
@@ -5022,6 +5316,7 @@ function setHeroImageSource(imageSource) {
     }
 
     renderRecipePage();
+    recordRecipeHistory(currentRecipe);
 }
 
 function getHeroImageValue() {
@@ -5173,39 +5468,8 @@ function renderRecipePage(recipe = currentRecipe, page = elements.recipePage(), 
         </div>
     ` : '';
 
-    // Helper function to format note text with bold before colon
-    function formatNoteText(text) {
-        const colonIndex = text.indexOf(':');
-        if (colonIndex > 0) {
-            const beforeColon = escapeHtml(text.substring(0, colonIndex + 1));
-            const afterColon = escapeHtml(text.substring(colonIndex + 1));
-            return `<strong>${beforeColon}</strong>${afterColon}`;
-        }
-        return escapeHtml(text);
-    }
-
-    // Build note callout HTML for multiple notes
     const clipPrefix = page === elements.recipePage() ? '' : 'airtable-';
-    const notesHtml = (recipe.notes || []).map((noteText, index) => `
-        <div class="note-callout">
-            <span class="note-icon">
-                <svg width="20" height="19" viewBox="0 0 20 19" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M7.61077 2.89669L8.69799 2.17188L10.5101 2.89669L15.9462 9.05762L18.483 12.6817L17.3958 14.8561L11.9597 15.9434L6.16118 16.6682H3.62433L2.53711 14.8561L5.43637 6.88317L7.61077 2.89669Z" fill="white"/>
-                    <g clip-path="url(#${clipPrefix}note-alert-clip-${index})">
-                        <path d="M18.9403 12.1813C18.9931 12.371 19.0667 12.8187 19.0775 13.016C19.1459 14.3101 18.1222 15.7543 16.8714 16.0776L5.27533 17.9952C3.0536 18.1176 1.4219 15.8355 2.24473 13.7381L6.27485 2.98732C7.5625 0.91819 9.89823 0.837898 11.4706 2.65637C13.9332 5.50314 16.2155 8.6012 18.617 11.5052C18.7084 11.7111 18.8805 11.9702 18.9403 12.1813ZM8.43708 2.87809C8.09644 2.98267 7.7394 3.28834 7.56083 3.59546C6.16362 7.22805 4.80389 10.8825 3.47758 14.5424C3.25967 15.6448 4.10124 16.6332 5.21018 16.5644L16.422 14.721C17.5977 14.3779 18.0466 12.9248 17.2273 11.9814L10.1333 3.26485C9.6573 2.82249 9.06082 2.68591 8.43708 2.87809Z" fill="black"/>
-                        <path d="M9.12364 6.22816C9.51047 6.10778 9.94397 6.25884 10.1515 6.60989C10.3992 7.02821 10.3722 7.82076 10.4271 8.31936C10.5321 9.27083 10.6374 10.2209 10.7517 11.1715C10.7006 11.9037 9.72734 12.0637 9.44451 11.3864C9.19849 10.1044 8.81313 8.84059 8.56853 7.56318C8.46749 7.03523 8.52783 6.41301 9.12298 6.22827L9.12364 6.22816Z" fill="black"/>
-                        <path d="M10.5686 14.1642C11.0525 14.0846 11.3798 13.6241 11.2994 13.1355C11.2191 12.6469 10.7616 12.3154 10.2777 12.395C9.7937 12.4746 9.46649 12.9351 9.54682 13.4237C9.62714 13.9122 10.0846 14.2438 10.5686 14.1642Z" fill="black"/>
-                    </g>
-                    <defs>
-                        <clipPath id="${clipPrefix}note-alert-clip-${index}">
-                            <rect width="17.1816" height="15.86" fill="white" transform="translate(0 2.78906) rotate(-9.33713)"/>
-                        </clipPath>
-                    </defs>
-                </svg>
-            </span>
-            <span class="note-text">${formatNoteText(noteText)}</span>
-        </div>
-    `).join('');
+    const notesHtml = createNotesMarkup(recipe, clipPrefix);
 
     const heroHeight = isPrinterFriendly(recipe) ? getPrinterFriendlyHeroHeight(recipe) : (Number.parseInt(recipe.heroHeight, 10) || 309);
     const titleFontSize = Number.parseInt(recipe.titleFontSize, 10) || 40;
@@ -5277,6 +5541,7 @@ function renderRecipePage(recipe = currentRecipe, page = elements.recipePage(), 
     scheduleLayout(() => {
         layoutHeroImageLayers(page);
         paginateRecipeFlow(page, recipe, notesHtml);
+        layoutNotePositions(page);
     });
 }
 
@@ -5295,38 +5560,8 @@ function renderDayOfEatingPage(page, recipe, scheduleLayout) {
     const shouldShowDescription = recipe.showDescription !== false;
     const typographyStyle = createTypographyStyle(recipe);
 
-    // Helper function to format note text with bold before colon
-    function formatNoteText(text) {
-        const colonIndex = text.indexOf(':');
-        if (colonIndex > 0) {
-            const beforeColon = escapeHtml(text.substring(0, colonIndex + 1));
-            const afterColon = escapeHtml(text.substring(colonIndex + 1));
-            return `<strong>${beforeColon}</strong>${afterColon}`;
-        }
-        return escapeHtml(text);
-    }
-
-    const clipPrefix = page === elements.recipePage() ? '' : 'airtable-';
-    const notesHtml = (recipe.notes || []).map((noteText, index) => `
-        <div class="note-callout">
-            <span class="note-icon">
-                <svg width="20" height="19" viewBox="0 0 20 19" fill="none" xmlns="http://www.w3.org/2000/svg">
-                    <path d="M7.61077 2.89669L8.69799 2.17188L10.5101 2.89669L15.9462 9.05762L18.483 12.6817L17.3958 14.8561L11.9597 15.9434L6.16118 16.6682H3.62433L2.53711 14.8561L5.43637 6.88317L7.61077 2.89669Z" fill="white"/>
-                    <g clip-path="url(#${clipPrefix}note-alert-clip-day-${index})">
-                        <path d="M18.9403 12.1813C18.9931 12.371 19.0667 12.8187 19.0775 13.016C19.1459 14.3101 18.1222 15.7543 16.8714 16.0776L5.27533 17.9952C3.0536 18.1176 1.4219 15.8355 2.24473 13.7381L6.27485 2.98732C7.5625 0.91819 9.89823 0.837898 11.4706 2.65637C13.9332 5.50314 16.2155 8.6012 18.617 11.5052C18.7084 11.7111 18.8805 11.9702 18.9403 12.1813ZM8.43708 2.87809C8.09644 2.98267 7.7394 3.28834 7.56083 3.59546C6.16362 7.22805 4.80389 10.8825 3.47758 14.5424C3.25967 15.6448 4.10124 16.6332 5.21018 16.5644L16.422 14.721C17.5977 14.3779 18.0466 12.9248 17.2273 11.9814L10.1333 3.26485C9.6573 2.82249 9.06082 2.68591 8.43708 2.87809Z" fill="black"/>
-                        <path d="M9.12364 6.22816C9.51047 6.10778 9.94397 6.25884 10.1515 6.60989C10.3992 7.02821 10.3722 7.82076 10.4271 8.31936C10.5321 9.27083 10.6374 10.2209 10.7517 11.1715C10.7006 11.9037 9.72734 12.0637 9.44451 11.3864C9.19849 10.1044 8.81313 8.84059 8.56853 7.56318C8.46749 7.03523 8.52783 6.41301 9.12298 6.22827L9.12364 6.22816Z" fill="black"/>
-                        <path d="M10.5686 14.1642C11.0525 14.0846 11.3798 13.6241 11.2994 13.1355C11.2191 12.6469 10.7616 12.3154 10.2777 12.395C9.7937 12.4746 9.46649 12.9351 9.54682 13.4237C9.62714 13.9122 10.0846 14.2438 10.5686 14.1642Z" fill="black"/>
-                    </g>
-                    <defs>
-                        <clipPath id="${clipPrefix}note-alert-clip-day-${index}">
-                            <rect width="17.1816" height="15.86" fill="white" transform="translate(0 2.78906) rotate(-9.33713)"/>
-                        </clipPath>
-                    </defs>
-                </svg>
-            </span>
-            <span class="note-text">${formatNoteText(noteText)}</span>
-        </div>
-    `).join('');
+    const clipPrefix = page === elements.recipePage() ? 'day-' : 'airtable-day-';
+    const notesHtml = createNotesMarkup(recipe, clipPrefix);
 
     const mealsHtml = (recipe.dayMeals || []).map((meal) => createDayMealCardMarkup(meal)).join('');
     const breakdownSvg = createMacroBreakdownSvg(recipe.macros);
@@ -5407,16 +5642,62 @@ function renderDayOfEatingPage(page, recipe, scheduleLayout) {
     scheduleLayout(() => {
         layoutHeroImageLayers(page);
         paginateDayPlanFlow(page, recipe);
+        layoutNotePositions(page);
     });
 }
 
-function createHeroImageMarkup(recipe) {
-    const isPrintFriendly = isPrinterFriendly(recipe);
-    const imgSettings = recipe.imageSettings || { scale: 100, posX: 50, posY: 50 };
-    const imageHtml = isPrintFriendly
+function createNotesMarkup(recipe, clipPrefix) {
+    function formatNoteText(text) {
+        return text.split(/\r\n?|\n/).map((line) => {
+            const colonIndex = line.indexOf(':');
+            if (colonIndex <= 0) return escapeHtml(line);
+            const label = escapeHtml(line.slice(0, colonIndex + 1));
+            const value = escapeHtml(line.slice(colonIndex + 1));
+            return `<strong>${label}</strong>${value}`;
+        }).join('\n');
+    }
+
+    return (recipe.notes || []).map((noteText, index) => {
+        const position = getNotePosition(recipe.notePositions?.[index]);
+        const icon = normalizeNoteIcon(recipe.noteIcons?.[index]);
+        const positionAttributes = position
+            ? ` data-note-offset-x="${position.x}" data-note-offset-y="${position.y}"`
+            : '';
+        return `
+            <div class="note-callout"${positionAttributes}>
+                <span class="note-icon" aria-hidden="true">
+                    ${icon ? `<img src="${escapeHtml(getNoteIconSource(icon))}" alt="">` : `<svg width="20" height="19" viewBox="0 0 20 19" fill="none" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M7.61077 2.89669L8.69799 2.17188L10.5101 2.89669L15.9462 9.05762L18.483 12.6817L17.3958 14.8561L11.9597 15.9434L6.16118 16.6682H3.62433L2.53711 14.8561L5.43637 6.88317L7.61077 2.89669Z" fill="white"/>
+                        <g clip-path="url(#${clipPrefix}note-alert-clip-${index})">
+                            <path d="M18.9403 12.1813C18.9931 12.371 19.0667 12.8187 19.0775 13.016C19.1459 14.3101 18.1222 15.7543 16.8714 16.0776L5.27533 17.9952C3.0536 18.1176 1.4219 15.8355 2.24473 13.7381L6.27485 2.98732C7.5625 0.91819 9.89823 0.837898 11.4706 2.65637C13.9332 5.50314 16.2155 8.6012 18.617 11.5052C18.7084 11.7111 18.8805 11.9702 18.9403 12.1813ZM8.43708 2.87809C8.09644 2.98267 7.7394 3.28834 7.56083 3.59546C6.16362 7.22805 4.80389 10.8825 3.47758 14.5424C3.25967 15.6448 4.10124 16.6332 5.21018 16.5644L16.422 14.721C17.5977 14.3779 18.0466 12.9248 17.2273 11.9814L10.1333 3.26485C9.6573 2.82249 9.06082 2.68591 8.43708 2.87809Z" fill="black"/>
+                            <path d="M9.12364 6.22816C9.51047 6.10778 9.94397 6.25884 10.1515 6.60989C10.3992 7.02821 10.3722 7.82076 10.4271 8.31936C10.5321 9.27083 10.6374 10.2209 10.7517 11.1715C10.7006 11.9037 9.72734 12.0637 9.44451 11.3864C9.19849 10.1044 8.81313 8.84059 8.56853 7.56318C8.46749 7.03523 8.52783 6.41301 9.12298 6.22827L9.12364 6.22816Z" fill="black"/>
+                            <path d="M10.5686 14.1642C11.0525 14.0846 11.3798 13.6241 11.2994 13.1355C11.2191 12.6469 10.7616 12.3154 10.2777 12.395C9.7937 12.4746 9.46649 12.9351 9.54682 13.4237C9.62714 13.9122 10.0846 14.2438 10.5686 14.1642Z" fill="black"/>
+                        </g>
+                        <defs>
+                            <clipPath id="${clipPrefix}note-alert-clip-${index}">
+                                <rect width="17.1816" height="15.86" fill="white" transform="translate(0 2.78906) rotate(-9.33713)"/>
+                            </clipPath>
+                        </defs>
+                    </svg>`}
+                </span>
+                <span class="note-text">${formatNoteText(noteText)}</span>
+            </div>
+        `;
+    }).join('');
+}
+
+function getPageHeroImage(recipe, pageIndex) {
+    return pageIndex === 1 && recipe.pageTwoImage
+        ? { source: recipe.pageTwoImage, settings: EMPTY_RECIPE.imageSettings }
+        : { source: recipe.image, settings: recipe.imageSettings || EMPTY_RECIPE.imageSettings };
+}
+
+function createHeroImageMarkup(recipe, pageIndex = 0) {
+    const { source, settings } = getPageHeroImage(recipe, pageIndex);
+    const imageHtml = isPrinterFriendly(recipe)
         ? `<div class="hero-print-background"></div>`
-        : recipe.image
-        ? `<img class="hero-image-layer" src="${escapeHtml(recipe.image)}" alt="${escapeHtml(recipe.title)}" style="--hero-image-zoom: ${imgSettings.scale / 100}; --hero-image-pos-x: ${imgSettings.posX}%; --hero-image-pos-y: ${imgSettings.posY}%;">`
+        : source
+        ? `<img class="hero-image-layer" src="${escapeHtml(source)}" alt="${escapeHtml(recipe.title)}" style="--hero-image-zoom: ${settings.scale / 100}; --hero-image-pos-x: ${settings.posX}%; --hero-image-pos-y: ${settings.posY}%;">`
         : `<div class="hero-placeholder">No image uploaded</div>`;
 
     return `${imageHtml}${createCornerLogoMarkup(recipe)}`;
@@ -5794,6 +6075,39 @@ function createNoteNode(noteHtml) {
     return wrapper;
 }
 
+function getNoteBounds(note) {
+    const box = note.getBoundingClientRect();
+    const icon = note.querySelector('.note-icon').getBoundingClientRect();
+    return {
+        left: Math.min(box.left, icon.left),
+        top: Math.min(box.top, icon.top),
+        right: Math.max(box.right, icon.right),
+        bottom: Math.max(box.bottom, icon.bottom)
+    };
+}
+
+function layoutNotePositions(pageStack) {
+    for (const note of pageStack.querySelectorAll('[data-note-offset-x]')) {
+        const pageElement = note.closest('.recipe-page');
+        const page = pageElement.getBoundingClientRect();
+        const scaleX = page.width / pageElement.offsetWidth;
+        const scaleY = page.height / pageElement.offsetHeight;
+        if (!scaleX || !scaleY) continue;
+
+        note.style.removeProperty('left');
+        note.style.removeProperty('top');
+        const bounds = getNoteBounds(note);
+        const minX = (page.left - bounds.left) / scaleX;
+        const maxX = (page.right - bounds.right) / scaleX;
+        const minY = (page.top - bounds.top) / scaleY;
+        const maxY = (page.bottom - bounds.bottom) / scaleY;
+        const x = Math.max(minX, Math.min(maxX, Number(note.dataset.noteOffsetX)));
+        const y = Math.max(minY, Math.min(maxY, Number(note.dataset.noteOffsetY)));
+        note.style.left = `${x}px`;
+        note.style.top = `${y}px`;
+    }
+}
+
 function createDayMealsOverflowSection(titleText, recipe, options = {}) {
     const section = document.createElement('div');
     section.className = 'day-meals-overflow-section';
@@ -5812,14 +6126,15 @@ function createDayMealsOverflowSection(titleText, recipe, options = {}) {
     return { section, list };
 }
 
-function createContinuationPage(pageNumberText, recipe) {
+function createContinuationPage(recipe, pageOffset) {
+    const pageNumberText = getContinuationPageNumber(recipe.pageNumber, pageOffset);
     const pageNumberMarkup = pageNumberText ? `<span class="page-number">${escapeHtml(pageNumberText)}</span>` : '';
     const printerFriendly = isPrinterFriendly(recipe);
     const heroHeight = printerFriendly ? getPrinterFriendlyHeroHeight(recipe) : (Number.parseInt(recipe.heroHeight, 10) || 309);
     const titleFontSize = Number.parseInt(recipe.titleFontSize, 10) || 40;
     const contentSpacing = getContinuationContentSpacing(recipe);
     const typographyStyle = createTypographyStyle(recipe);
-    const heroImageHtml = createHeroImageMarkup(recipe);
+    const heroImageHtml = createHeroImageMarkup(recipe, pageOffset);
     const printerContinuationLogo = printerFriendly ? createCornerLogoMarkup(recipe) : '';
     const continuationTitle = escapeHtml(recipe.title || 'Recipe Title');
 
@@ -5927,7 +6242,7 @@ function paginateRecipeFlow(pageStack, recipe, noteHtml = '') {
         const pageOffset = continuationPages.children.length + 1;
         continuationPages.insertAdjacentHTML(
             'beforeend',
-            createContinuationPage(getContinuationPageNumber(recipe.pageNumber, pageOffset), recipe)
+            createContinuationPage(recipe, pageOffset)
         );
 
         const continuationPage = continuationPages.lastElementChild;
@@ -6198,7 +6513,7 @@ function paginateDayPlanFlow(pageStack, recipe) {
         const pageOffset = continuationPages.children.length + 1;
         continuationPages.insertAdjacentHTML(
             'beforeend',
-            createContinuationPage(getContinuationPageNumber(recipe.pageNumber, pageOffset), recipe)
+            createContinuationPage(recipe, pageOffset)
         );
 
         const continuationPage = continuationPages.lastElementChild;
@@ -6371,16 +6686,16 @@ async function handleExportJpg(options = {}) {
             clone.querySelectorAll('.page-bottom-margin-guide').forEach((guide) => guide.remove());
 
             // Fix hero image for export. html2canvas is unreliable with object-fit on img tags.
+            const { source: heroImageSource, settings: heroImageSettings } = getPageHeroImage(recipe, pageIndex);
             const heroImage = clone.querySelector('.hero-image, .hero-image-layer');
             if (heroImage) {
-                const imgSettings = recipe.imageSettings || { scale: 100, posX: 50, posY: 50 };
                 const heroImageExport = document.createElement('div');
                 heroImageExport.className = 'hero-image hero-image-export';
-                heroImageExport.style.backgroundImage = `url("${recipe.image}")`;
+                heroImageExport.style.backgroundImage = `url("${heroImageSource}")`;
                 heroImageExport.style.backgroundRepeat = 'no-repeat';
                 heroImageExport.style.backgroundSize = 'cover';
-                heroImageExport.style.backgroundPosition = `${imgSettings.posX}% ${imgSettings.posY}%`;
-                heroImageExport.style.transform = `scale(${imgSettings.scale / 100})`;
+                heroImageExport.style.backgroundPosition = `${heroImageSettings.posX}% ${heroImageSettings.posY}%`;
+                heroImageExport.style.transform = `scale(${heroImageSettings.scale / 100})`;
                 heroImageExport.style.transformOrigin = 'center center';
                 heroImageExport.style.position = 'absolute';
                 heroImageExport.style.inset = '0';
@@ -6439,9 +6754,12 @@ async function handleExportJpg(options = {}) {
             // Wait for fonts and images to load
             await waitForRenderStep(() => document.fonts.ready);
             await waitForRenderStep(() => new Promise(resolve => setTimeout(resolve, 100)));
+            layoutNotePositions(exportContainer);
 
             const scaleX = targetWidth / cssPageWidth;
             const scaleY = targetHeight / cssPageHeight;
+            const cloneBounds = clone.getBoundingClientRect();
+            const positionedNoteBounds = Array.from(clone.querySelectorAll('[data-note-offset-x]'), getNoteBounds);
             const mealImageRects = Array.from(clone.querySelectorAll('.day-meal-card-image'))
                 .map((mealImage) => {
                     const mealImageSrc = mealImage.getAttribute('src');
@@ -6536,10 +6854,10 @@ async function handleExportJpg(options = {}) {
             ctx.fillRect(0, 0, targetWidth, targetHeight);
             ctx.drawImage(canvas, 0, 0, targetWidth, targetHeight);
 
-            if (!printerFriendly && recipe.image && heroRect) {
+            if (!printerFriendly && heroImageSource && heroRect) {
                 try {
-                    const sourceHeroImage = await waitForRenderStep(() => loadImageElement(recipe.image, { cors: options.requireHeroImage }));
-                    drawHeroImageToCanvas(ctx, sourceHeroImage, heroRect, recipe.imageSettings || { scale: 100, posX: 50, posY: 50 });
+                    const sourceHeroImage = await waitForRenderStep(() => loadImageElement(heroImageSource, { cors: options.requireHeroImage }));
+                    drawHeroImageToCanvas(ctx, sourceHeroImage, heroRect, heroImageSettings);
 
                     if (heroOverlayCanvas) {
                         ctx.drawImage(heroOverlayCanvas, heroRect.x, heroRect.y, heroRect.width, heroRect.height);
@@ -6592,6 +6910,19 @@ async function handleExportJpg(options = {}) {
                     signal?.throwIfAborted();
                     console.warn('Unable to redraw meal image at export resolution.', mealImageError);
                 }
+            }
+
+            // Preserve callouts that cover a hero, logo, or meal image redrawn above.
+            const canvasScaleX = canvas.width / cssPageWidth;
+            const canvasScaleY = canvas.height / cssPageHeight;
+            for (const bounds of positionedNoteBounds) {
+                const x = Math.max(0, bounds.left - cloneBounds.left);
+                const y = Math.max(0, bounds.top - cloneBounds.top);
+                const width = Math.min(cssPageWidth, bounds.right - cloneBounds.left) - x;
+                const height = Math.min(cssPageHeight, bounds.bottom - cloneBounds.top) - y;
+                if (width <= 0 || height <= 0) continue;
+                ctx.drawImage(canvas, x * canvasScaleX, y * canvasScaleY, width * canvasScaleX, height * canvasScaleY,
+                    x * scaleX, y * scaleY, width * scaleX, height * scaleY);
             }
 
             // Convert to JPG and download or collect for API export
@@ -7027,7 +7358,7 @@ async function handleNewAirtableExport(signal, { forMyPages }) {
         const record = await postMealPlannerExport({
             action: forMyPages ? (shouldUpdatePageRecord ? 'update-page-record' : 'create-page-record') : 'create-record',
             recordId: shouldUpdatePageRecord ? editingPageRecordId : undefined,
-            recipe: { ...recipe, image: '' },
+            recipe: { ...recipe, image: '', pageTwoImage: '' },
             metadata
         });
         if (shouldUpdatePageRecord) {
@@ -7337,17 +7668,17 @@ async function collectAirtableJpgAttachments(exportRecipe, {
 
 async function prepareRecipeForMealPlannerExport(recipe = currentRecipe) {
     const exportRecipe = JSON.parse(JSON.stringify(recipe));
-    if (!exportRecipe.image || !String(exportRecipe.image).startsWith('data:image/')) {
-        return exportRecipe;
+    for (const [key, label] of [['image', 'hero image'], ['pageTwoImage', 'page 2 image']]) {
+        const source = exportRecipe[key];
+        if (!String(source || '').startsWith('data:image/')) continue;
+        try {
+            exportRecipe[key] = await normalizeHeroImageForServer(source);
+        } catch (error) {
+            console.error(`Unable to prepare the ${label} for Meal Planner export:`, error);
+            throw new Error(`Unable to prepare the ${label} for export. Try uploading a JPG or PNG image.`);
+        }
     }
-
-    try {
-        exportRecipe.image = await normalizeHeroImageForServer(exportRecipe.image);
-        return exportRecipe;
-    } catch (error) {
-        console.error('Unable to prepare hero image for Meal Planner export:', error);
-        throw new Error('Unable to prepare the hero image for export. Try uploading a JPG or PNG image.');
-    }
+    return exportRecipe;
 }
 
 async function normalizeHeroImageForServer(imageSource) {
@@ -7745,10 +8076,11 @@ async function handleGenerateMasterPasteAi(mode, fromPreview = false) {
         const payload = { text: sourceText, prompt, mode, files };
         const recipe = isApply ? JSON.parse(recipeState) : null;
         if (recipe) {
-            const { image, dayMeals, ingredients, instructions, ...page } = recipe;
+            const { image, pageTwoImage, dayMeals, ingredients, instructions, noteIcons: _noteIcons, ...page } = recipe;
             payload.recipe = {
                 ...page,
                 hasHeroImage: Boolean(image),
+                hasPageTwoImage: Boolean(pageTwoImage),
                 dayMeals: dayMeals.map(({ image: photo, ...meal }, sourceIndex) => ({ ...meal, sourceIndex, hasImage: Boolean(photo) })),
                 instructionSections: getInstructionSectionsForForm(recipe)
             };
@@ -7800,6 +8132,7 @@ async function prepareMasterPasteAiEdits(recipe, { changes, imageEdits = [] }, f
     }
 
     const nextRecipe = { ...recipe, ...changes };
+    if (Array.isArray(changes.notes)) Object.assign(nextRecipe, matchNoteSettings(recipe, changes.notes));
     for (const key of ['macros', 'typographySizes', 'imageSettings', 'colors']) {
         if (changes[key]) nextRecipe[key] = { ...recipe[key], ...changes[key] };
     }
@@ -8099,9 +8432,10 @@ function highlightPreviewElement(element, duration) {
 const PREVIEW_CHANGE_REGIONS = [
     ['.recipe-page', '', (element) => [getComputedStyle(element).backgroundColor, currentRecipe.pageType, currentRecipe.pageStyle]],
     ['.hero-section', '', (element) => {
-        const hasPhoto = Boolean(element.querySelector('.hero-image-layer'));
+        const photo = element.querySelector('.hero-image-layer');
         return [
-            element.style.cssText, hasPhoto ? currentRecipe.image : '', hasPhoto ? currentRecipe.imageSettings : null,
+            element.style.cssText, photo?.getAttribute('src'),
+            photo ? ['--hero-image-zoom', '--hero-image-pos-x', '--hero-image-pos-y'].map((property) => photo.style.getPropertyValue(property)) : null,
             currentRecipe.showCornerLogo, getComputedStyle(element.querySelector('.hero-placeholder') || element).backgroundColor
         ];
     }],
@@ -8911,6 +9245,7 @@ function handleFillAll() {
             macros: parsed.macros,
             description: parsed.description,
             notes: parsed.notes,
+            ...matchNoteSettings(currentRecipe, parsed.notes),
             dayMealsTitle: parsed.dayMealsTitle,
             dayBreakdownTitle: parsed.dayBreakdownTitle,
             dayHighlightsTitle: parsed.dayHighlightsTitle,
@@ -9031,8 +9366,7 @@ IMPORTANT RULES:
   - Additional ::TEXT:: sections = note callouts (appear as separate callout boxes)
   - Use one additional ::TEXT:: section for each note, tip, warning, disclaimer, or callout from the source
   - Each note callout is rendered separately with an alert icon
-  - For note callouts, put the note label on the first line, usually "Note:" or "Tip:"
-  - Text before a colon (:) in notes will appear bold (e.g., "Note:" or "Tip:")
+  - On each line of a note callout, the text through the first colon will appear bold (e.g., "Note:" or "Tip:")
 - Ingredient rows: Name;Amount (semicolon-separated)
 - The black ingredients title is separate from ingredient set headers.
 - The black ingredients title text comes from the ::INGREDIENTS Header Text:: section line. Example: ::INGREDIENTS Ingredients for 4 Servings::.
@@ -9189,8 +9523,7 @@ IMPORTANT RULES:
   - First ::TEXT:: section = description (appears under title)
   - Additional ::TEXT:: sections = note callouts (appear as separate callout boxes with alert icons)
   - Use one additional ::TEXT:: section for each note, tip, warning, disclaimer, or callout from the source
-  - For note callouts, put the note label on the first line, usually "Note:" or "Tip:"
-  - Text before a colon (:) in notes will appear bold (e.g., "Note:" or "Tip:")
+  - On each line of a note callout, the text through the first colon will appear bold (e.g., "Note:" or "Tip:")
 - Use the INGREDIENTS section for Nutrition Highlights when making info pages.
 - For info pages, ::INGREDIENTS Nutrition Highlights:: sets the black ingredients title text to "Nutrition Highlights" when META field 13 is yes.
 - The black ingredients title is separate from ingredient set headers. Use ::TABLE Group Name:: only when you need separate ingredient/highlight groups below the black title.
@@ -9314,8 +9647,7 @@ RULES:
   - First ::TEXT:: section = description (appears under title)
   - Additional ::TEXT:: sections = note callouts (appear as separate callout boxes with alert icons)
   - Use one additional ::TEXT:: section for each note, tip, warning, disclaimer, or callout from the source
-  - For note callouts, put the note label on the first line, usually "Note:" or "Tip:"
-  - Text before a colon (:) in notes will appear bold (e.g., "Note:" or "Tip:")
+  - On each line of a note callout, the text through the first colon will appear bold (e.g., "Note:" or "Tip:")
 - Use one meal per line in ::DAY_MEALS::
 - Meal Label examples: Breakfast, Lunch, Dinner, Snack, Mid-Morning Snack, Afternoon Snack, Evening Snack
 - Meal row format must be exactly:
@@ -9456,10 +9788,15 @@ async function handleExportEditablePdf() {
     }
 
     try {
+        const recipe = currentRecipe;
+        const noteIcons = await Promise.all((recipe.noteIcons || []).map(async (value) => {
+            const icon = normalizeNoteIcon(value);
+            return !icon || icon.startsWith('data:') ? icon : rasterizeNoteIcon(getNoteIconSource(icon));
+        }));
         const response = await fetch('/export-pdf', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(currentRecipe)
+            body: JSON.stringify({ ...recipe, noteIcons })
         });
 
         if (!response.ok) {
